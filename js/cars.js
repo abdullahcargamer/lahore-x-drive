@@ -6,7 +6,8 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Circl
 import { DATA, bytes, cabinFirst, fitRims, loadIndex, looks, mesh, near, pictures, wheelsOff } from './carfile.js';
 import { carMaterial, INSIDE, CarBatch, placeCar } from './carmaterial.js';
 import { CARS } from './cars-data.js';
-import { U, share } from './look.js';
+import { U, share, lighter, plain, END, endPars, endUniforms } from './look.js';
+import { LITE } from './tier.js';
 import { ODDS } from './traffic.js';
 import { height, pitch } from './road.js';
 
@@ -19,8 +20,6 @@ const additive = o => new ShaderMaterial({ transparent: true, depthWrite: false,
 // How big the turning rim is and how far the wheel reaches out: [radius, half width] in metres.
 const rimSize = (g, d, own) => { const p = g.attributes.position, f = g.attributes.info, h = d.hub[0], R = d.dims.R; let r = 0, w = .08; for (let i = 0; i < p.count; i++) if (f.getY(i) === 1) { w = Math.max(w, Math.abs(p.getX(i) - h.x)); if (own < 0 && d.mats[f.getX(i)]?.rim) r = Math.max(r, Math.hypot(p.getY(i) - h.y, p.getZ(i) - h.z)); } return [R * (own >= 0 ? .772 : r ? Math.min(.92, Math.max(.6, r / R)) : .73), Math.min(w, .17)]; };
 const belly = g => { const p = g.attributes.position, f = g.attributes.info; let y = 1; for (let i = 0; i < p.count; i++) if (f.getY(i) < .5) y = Math.min(y, p.getY(i)); return y; };
-// where the car's own inside mirror is: the box round its glass
-const roofMirror = (g, t, eye) => { const p = g.attributes.position, f = g.attributes.info, d = t.image.data, W = t.image.width * 4, a = [9, 9, 9], b = [-9, -9, -9]; for (let i = 0; i < p.count; i++) { if (Math.round(d[f.getX(i) * W + 3]) !== 24 || Math.abs(p.getX(i)) > .55 || p.getY(i) < eye[2] - .12) continue; [p.getX(i), p.getY(i), p.getZ(i)].forEach((v, k) => { a[k] = Math.min(a[k], v); b[k] = Math.max(b[k], v); }); } return a[0] < b[0] ? [a, b] : null; };
 export class Cars {
   constructor(scene) {
     this.group = new Group(); this.group.name = 'cars'; scene.add(this.group); this.batches = {}; this.rivals = []; this.near = {}; this.origin = 0;
@@ -31,10 +30,10 @@ export class Cars {
   // Traffic: four lighter copies of every car, loaded side by side.
   async *build() {
     await loadIndex(); const need = CARS.map((c, i) => i).filter(i => ODDS[CARS[i].id] || ['kaisar_3', 'kohsar_z', 'ravi_x', 'kaisar_5', 'stern_gt', 'hana_n', 'scarlatto'].includes(CARS[i].id)); let n = 0;
-    const got = need.map(i => { const id = CARS[i].id; return Promise.all([bytes(`${id}.far.bin`), pictures(id, 'far')]); });
+    const got = need.map(i => { const id = CARS[i].id; return Promise.all([bytes(`${id}.${LITE ? 'road' : 'far'}.bin`), pictures(id, 'far')]); });
     for (const [k, i] of need.entries()) {
       const [buf, pics] = await got[k], d = this.body(i), mat = carMaterial(d, looks(d), pics, false, { value: 0 }), common = ODDS[CARS[i].id] || 0;
-      this.batches[i] = [6, 26, common > .5 ? 40 : 14, common > .5 ? 70 : 24].map((max, lod) => { const b = new CarBatch(mesh(buf, d.far[lod], d), mat, max); b.castShadow = lod < 2; b.receiveShadow = lod < 2; b.name = `${CARS[i].id}:${lod}`; b.renderOrder = -10; this.group.add(b); return b; });
+      this.batches[i] = [6, 26, common > .5 ? 40 : 14, common > .5 ? 70 : 24].slice(0, d.far.length).map((max, lod) => { const b = new CarBatch(mesh(buf, d.far[lod], d), mat, max); b.castShadow = lod < 2; b.receiveShadow = lod < 2; b.name = `${CARS[i].id}:${lod}`; b.renderOrder = -10; this.group.add(b); return b; }); if (LITE) this.batches[i][3] = this.batches[i][2];
       yield ++n / need.length;
     }
   }
@@ -42,7 +41,7 @@ export class Cars {
   // A car with everything in it. wheel: -1 = as made, else one of the 36 rims.
   async full(i, wheel, name, max) {
     const d = this.body(i), { buf, pics, mid, looks: t } = await near(CARS[i].id), solid = carMaterial(d, t, pics), see = carMaterial(d, t, pics, true); let g = mesh(buf, d.near, d, wheel >= 0); if (wheel >= 0) g = fitRims(g, wheel, d); if (name === 'player') await cabinFirst(g, d.eye, t);
-    const b = new CarBatch(g, solid, max, see); b.sit = [solid, see]; b.belly = belly(g); b.rimSize = rimSize(g, d, wheel); b.inMirror = roofMirror(g, t, d.eye); b.castShadow = b.receiveShadow = true; b.name = name; b.renderOrder = -20; b.insideView();
+    const b = new CarBatch(g, solid, max, see); b.sit = [solid, see]; b.belly = belly(g); b.rimSize = rimSize(g, d, wheel); b.castShadow = b.receiveShadow = true; b.name = name; b.renderOrder = -20; b.insideView();
     if (mid) {                                       // follows the full car exactly: same place, paint and lamps, by sharing its lists
       let q = mesh(mid, d.mid, d, wheel >= 0); if (wheel >= 0) q = fitRims(q, wheel, d); if (name === 'player') await cabinFirst(q, d.eye, t); const m = b.mid = new CarBatch(q, solid, max, see), solids = q.userData.solid; m.instanceMatrix = m.glass.instanceMatrix = b.instanceMatrix;
       for (const k in b.fields) { q.setAttribute(k, b.fields[k]); m.glass.geometry.setAttribute(k, b.fields[k]); } m.fields = b.fields; m.castShadow = m.receiveShadow = true; m.name = name + ' mid'; m.renderOrder = -20; b.castShadow = false; b.far = false;
@@ -60,7 +59,7 @@ export class Cars {
   // Your own car. Called again only when the car or its wheels change; the old one stays until the new one is ready.
   setPlayer(i, wheel = -1) {
     const key = `${i}:${wheel}`; if (key === this.playerKey) return this.playerReady; this.playerKey = key; this.busy = true; document.body.classList.add('fetching'); const over = () => { if (key === this.playerKey) { this.busy = false; document.body.classList.remove('fetching'); } }; this.playerIndex = i; const body = this.playerBody = this.body(i);
-    return this.playerReady = Promise.all([this.full(i, wheel, 'player', 2), this.light(i, wheel)]).then(([b, l]) => { if (key !== this.playerKey) { l.free(); return b.free(); } this.lite?.free(); this.lite = l; this.group.add(l); if (b.mid) this.group.add(b.mid); this.player?.steer?.free(); this.player?.free(); this.player = b; b.car = i; this.group.add(b); this.placePlates(body); this.placeDials(body); over(); }).catch(e => { console.error(e); over(); if (key === this.playerKey) this.playerKey = ''; });
+    return this.playerReady = Promise.all([this.full(i, wheel, 'player', 2), LITE ? null : this.light(i, wheel)]).then(([b, l]) => { if (key !== this.playerKey) { l?.free(); return b.free(); } this.lite?.free(); this.lite = l; if (l) this.group.add(l); if (b.mid) this.group.add(b.mid); this.player?.steer?.free(); this.player?.free(); this.player = b; b.car = i; this.group.add(b); this.placePlates(body); this.placeDials(body); over(); }).catch(e => { console.error(e); over(); if (key === this.playerKey) this.playerKey = ''; });
   }
   // The five rivals have built their cars: wheels out of the garage, a design each. Made one by one while the grid waits; until then they stand on their own wheels.
   async setRivals(list) {
@@ -91,18 +90,18 @@ export class Cars {
     this.plateCanvas = Object.assign(document.createElement('canvas'), { width: 512, height: 128 }); this.plateTex = new CanvasTexture(this.plateCanvas); this.plateTex.colorSpace = SRGBColorSpace; this.plateTex.anisotropy = 8; this.plateTex.minFilter = LinearMipmapLinearFilter;
     const m = this.plateMat = new MeshLambertMaterial(), T = { uPlate: { value: this.plateTex } };
     m.onBeforeCompile = sh => { share(sh, { uniforms: T, vertPars: 'varying vec2 vU;', vertWorld: 'vU = uv;', fragPars: 'uniform sampler2D uPlate; varying vec2 vU;' }); sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', 'diffuseColor.rgb = texture2D(uPlate, vU).rgb * 0.82;').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-      vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)); totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW) + vec3(0.30, 0.28, 0.24) * uNight);`); };
+      vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)); totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW) + vec3(0.30, 0.28, 0.24) * uNight);`); lighter(sh); };
     const dg = new CircleGeometry(1, 48); dg.rotateY(Math.PI / 2); const dm = new MeshLambertMaterial({ transparent: true, side: DoubleSide, forceSinglePass: true, depthWrite: false }); dm.onBeforeCompile = sh => { share(sh, { vertPars: 'attribute vec4 spin; varying vec4 vS; varying float vR;', vertWorld: 'vS = spin; vR = length(position);', fragPars: 'varying vec4 vS; varying float vR;' }); sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `float r = vR, gg = 0.80 + 0.13 * sin(r * 17.0 + 0.8) + 0.05 * sin(r * 41.0), k = mix(0.80, 0.52, smoothstep(0.22, 0.85, r)); k = mix(1.0, mix(k, 1.0, smoothstep(0.92, 0.95, r)), smoothstep(0.15, 0.2, r));
       diffuseColor = vec4(vS.rgb * mix(0.30 * gg, 0.72, smoothstep(0.90, 0.97, r)) * mix(0.45, 1.0, smoothstep(0.10, 0.22, r)), vS.a * k * step(r, 0.995));`).replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-      vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)); totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW));`); };
+      vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)); totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW));`); lighter(sh); };
     this.discs = new InstancedMesh(dg, dm, 4); this.discs.spin = new InstancedBufferAttribute(new Float32Array(16), 4); dg.setAttribute('spin', this.discs.spin); this.discs.frustumCulled = false; this.discs.visible = false; this.discs.renderOrder = 910; this.discs.name = 'discs'; this.group.add(this.discs);
     // Exhaust flames, the desktop's own jet: blue at the pipe, orange at the tip, nothing at the rim.
-    const fg = new ConeGeometry(.5, 1, 20, 6, true); fg.rotateX(Math.PI / 2); this.flames = new InstancedMesh(fg, additive({ side: DoubleSide, uniforms: { uTime: U.uTime }, vertexShader: 'attribute float hot; varying float vT, vH; varying vec3 vN, vV; void main() { vT = position.z + 0.5; vH = hot; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vN = mat3(modelMatrix * instanceMatrix) * (normal / vec3(0.008, 0.008, 0.12)); vV = cameraPosition - w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
-      fragmentShader: `uniform float uTime; varying float vT, vH; varying vec3 vN, vV; void main() { float t = clamp(vT, 0.0, 1.0), f = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0); f = f * f; f = f * f; float w = 0.75 + 0.25 * sin(uTime * 71.0 + t * 19.0) * sin(uTime * 53.0 - t * 11.0);
-      gl_FragColor = vec4(mix(vec3(0.05, 0.17, 1.0), vec3(0.95, 0.22, 0.03), smoothstep(0.22, 0.85, t)) * f * pow(max(1.0 - t, 0.0), 1.4) * smoothstep(0.0, 0.06, t) * w * 3.4 * vH, 1.0); }` }), 4);
+    const fg = new ConeGeometry(.5, 1, 20, 6, true); fg.rotateX(Math.PI / 2); this.flames = new InstancedMesh(fg, additive({ side: DoubleSide, uniforms: { uTime: U.uTime, ...endUniforms() }, vertexShader: 'attribute float hot; varying float vT, vH; varying vec3 vN, vV; void main() { vT = position.z + 0.5; vH = hot; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vN = mat3(modelMatrix * instanceMatrix) * (normal / vec3(0.008, 0.008, 0.12)); vV = cameraPosition - w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: `uniform float uTime; ${endPars} varying float vT, vH; varying vec3 vN, vV; void main() { float t = clamp(vT, 0.0, 1.0), f = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0); f = f * f; f = f * f; float w = 0.75 + 0.25 * sin(uTime * 71.0 + t * 19.0) * sin(uTime * 53.0 - t * 11.0);
+      gl_FragColor = vec4(mix(vec3(0.05, 0.17, 1.0), vec3(0.95, 0.22, 0.03), smoothstep(0.22, 0.85, t)) * f * pow(max(1.0 - t, 0.0), 1.4) * smoothstep(0.0, 0.06, t) * w * 3.4 * vH, 1.0); ${END(1)} }` }), 4);
     this.flames.hot = new InstancedBufferAttribute(new Float32Array(4), 1); fg.setAttribute('hot', this.flames.hot); this.flames.frustumCulled = false; this.flames.visible = false; this.flames.renderOrder = 920; this.flames.name = 'flames'; this.group.add(this.flames);
-    this.dialCanvas = Object.assign(document.createElement('canvas'), { width: 640, height: 250 }); this.dialTex = new CanvasTexture(this.dialCanvas); this.dialTex.colorSpace = SRGBColorSpace; this.dialTex.generateMipmaps = false; this.dialTex.minFilter = LinearFilter; this.dials = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ map: this.dialTex })); this.dials.matrixAutoUpdate = false; this.dials.frustumCulled = false; this.dials.visible = false; this.dials.name = 'dials'; this.group.add(this.dials);
-    this.screenCanvas = Object.assign(document.createElement('canvas'), { width: 640, height: 320 }); this.screenTex = new CanvasTexture(this.screenCanvas); this.screenTex.colorSpace = SRGBColorSpace; this.screenTex.generateMipmaps = false; this.screenTex.minFilter = LinearFilter; this.screen = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ map: this.screenTex })); this.screen.matrixAutoUpdate = false; this.screen.frustumCulled = false; this.screen.visible = false; this.screen.name = 'screen'; this.group.add(this.screen);
+    this.dialCanvas = Object.assign(document.createElement('canvas'), { width: 640, height: 250 }); this.dialTex = new CanvasTexture(this.dialCanvas); this.dialTex.colorSpace = SRGBColorSpace; this.dialTex.generateMipmaps = false; this.dialTex.minFilter = LinearFilter; this.dials = new Mesh(new PlaneGeometry(1, 1), plain(new MeshBasicMaterial({ map: this.dialTex }))); this.dials.matrixAutoUpdate = false; this.dials.frustumCulled = false; this.dials.visible = false; this.dials.name = 'dials'; this.group.add(this.dials);
+    this.screenCanvas = Object.assign(document.createElement('canvas'), { width: 640, height: 320 }); this.screenTex = new CanvasTexture(this.screenCanvas); this.screenTex.colorSpace = SRGBColorSpace; this.screenTex.generateMipmaps = false; this.screenTex.minFilter = LinearFilter; this.screen = new Mesh(new PlaneGeometry(1, 1), plain(new MeshBasicMaterial({ map: this.screenTex }))); this.screen.matrixAutoUpdate = false; this.screen.frustumCulled = false; this.screen.visible = false; this.screen.name = 'screen'; this.group.add(this.screen);
     this.plateMesh = [0, 1].map(() => { const q = new Mesh(new PlaneGeometry(1, 1), m); q.matrixAutoUpdate = false; q.frustumCulled = false; q.visible = false; this.group.add(q); return q; });
   }
   // The centre screen: the time, where you are, and a small map.
@@ -134,8 +133,8 @@ export class Cars {
     // glows: a bright dot with a soft ring round every lamp that is on
     const N = 700, g = this.glow = new BufferGeometry(); this.glowMax = N;
     for (const [k, n] of [['position', 3], ['color', 3], ['size', 1]]) g.setAttribute(k, new BufferAttribute(new Float32Array(N * n), n).setUsage(DynamicDrawUsage));
-    this.glowMat = additive({ uniforms: { uSize: { value: 900 }, uFogK: U.uFogK }, vertexShader: 'attribute vec3 color; attribute float size; varying vec3 vC; uniform float uSize, uFogK; void main() { vec4 p = viewMatrix * vec4(position, 1.0); float d = max(-p.z, 0.5); vC = color * exp(-pow(d * uFogK * 0.7, 1.25)) * smoothstep(1.2, 4.0, d); p.xyz *= 1.0 - min(0.35 / d, 0.5); gl_Position = projectionMatrix * p; gl_PointSize = clamp(uSize * size / d, 2.0, 220.0); vC *= min(1.0, uSize * size / d / 2.0); }',
-      fragmentShader: 'varying vec3 vC; void main() { float r = length(gl_PointCoord - 0.5) * 2.0; float k = exp(-r * r * 26.0) * 1.6 + exp(-r * 4.2) * 0.32 * smoothstep(1.0, 0.6, r); gl_FragColor = vec4(vC * k, 1.0); }' });
+    this.glowMat = additive({ uniforms: { uSize: { value: 900 }, uFogK: U.uFogK, ...endUniforms() }, vertexShader: 'attribute vec3 color; attribute float size; varying vec3 vC; uniform float uSize, uFogK; void main() { vec4 p = viewMatrix * vec4(position, 1.0); float d = max(-p.z, 0.5); vC = color * exp(-pow(d * uFogK * 0.7, 1.25)) * smoothstep(1.2, 4.0, d); p.xyz *= 1.0 - min(0.35 / d, 0.5); gl_Position = projectionMatrix * p; gl_PointSize = clamp(uSize * size / d, 2.0, 220.0); vC *= min(1.0, uSize * size / d / 2.0); }',
+      fragmentShader: `varying vec3 vC; ${endPars} void main() { float r = length(gl_PointCoord - 0.5) * 2.0; float k = exp(-r * r * 26.0) * 1.6 + exp(-r * 4.2) * 0.32 * smoothstep(1.0, 0.6, r); gl_FragColor = vec4(vC * k, 1.0); ${END(1)} }` });
     this.glowPts = new Points(g, this.glowMat); this.glowPts.frustumCulled = false; this.glowPts.renderOrder = 1300; this.group.add(this.glowPts);
     // flat patches on the road: contact shadows, lamp light, brake light, underglow
     const patch = (max, mat, order) => {
@@ -144,7 +143,7 @@ export class Cars {
     };
     const vs = 'attribute vec4 tint; varying vec4 vT; varying vec2 vUv; varying float vD; void main() { vT = tint; vUv = uv; vec4 p = modelViewMatrix * instanceMatrix * vec4(position, 1.0); vD = -p.z; p.xyz *= 0.9985; gl_Position = projectionMatrix * p; }';
     this.shade = patch(150, new ShaderMaterial({ transparent: true, depthWrite: false, toneMapped: false, vertexShader: vs, fragmentShader: 'varying vec4 vT; varying vec2 vUv; varying float vD; void main() { vec2 q = abs(vUv - 0.5) * 2.0; float k = (1.0 - smoothstep(0.55, 1.0, q.x)) * (1.0 - smoothstep(0.74, 1.0, q.y)); gl_FragColor = vec4(0.0, 0.0, 0.0, k * vT.a * smoothstep(260.0, 120.0, vD)); }' }), 10);
-    this.pool = patch(200, additive({ vertexShader: vs, uniforms: { uFogK: U.uFogK }, fragmentShader: `varying vec4 vT; varying vec2 vUv; varying float vD; uniform float uFogK; void main() { float k; if (vT.a > 0.5) { float f = vUv.y, s = abs(vUv.x - 0.5) * 2.0 / (0.30 + 0.70 * f); k = smoothstep(0.0, 0.10, f) * pow(max(1.0 - f, 0.0), 1.6) * exp(-s * s * 3.0) * 1.8; } else { ${DOT} k = exp(-r * r * 3.2) * smoothstep(1.0, 0.7, r); } gl_FragColor = vec4(vT.rgb * k * exp(-vD * uFogK), 1.0); }` }), 11);
+    this.pool = patch(200, additive({ vertexShader: vs, uniforms: { uFogK: U.uFogK, ...endUniforms() }, fragmentShader: `${endPars} varying vec4 vT; varying vec2 vUv; varying float vD; uniform float uFogK; void main() { float k; if (vT.a > 0.5) { float f = vUv.y, s = abs(vUv.x - 0.5) * 2.0 / (0.30 + 0.70 * f); k = smoothstep(0.0, 0.10, f) * pow(max(1.0 - f, 0.0), 1.6) * exp(-s * s * 3.0) * 1.8; } else { ${DOT} k = exp(-r * r * 3.2) * smoothstep(1.0, 0.7, r); } gl_FragColor = vec4(vT.rgb * k * exp(-vD * uFogK), 1.0); ${END(.55)} }` }), 11);
   }
   putPatch(p, x, y, z, yaw, w, l, r, g, b, a, slope = 0) {
     if (p.n >= p.max) return; const c = Math.cos(yaw), s = Math.sin(yaw), i = p.n++, k = i * 16, m = p.instanceMatrix.array;
@@ -163,7 +162,7 @@ export class Cars {
     const x = c.x - this.origin, rel = x - this.camX, far = Math.hypot(rel, c.y - this.camY) / this.zoom, own = c.rim && this.rivals[c.seat], lods = own && own.model === c.model ? own.lods : this.batches[c.model]; if (!lods) return;
     const car = CARS[c.model], d = this.body(c.model), P = c.pitch ?? (c.wrecked ? 0 : pitch(c.x)), z = c.z ?? height(c.x);
     placeCar(M, x, c.y, z, c.yaw || 0, P + (c.dive || 0), c.roll || 0);
-    const q = far * (this.crude || 1); let b = lods[q < 16 ? 0 : q < 42 ? 1 : q < 105 ? 2 : 3], i = b.add(M); if (i < 0) { b = lods[b === lods[0] ? 1 : 3]; i = b.add(M); if (i < 0) return; }
+    const q = far * (this.crude || 1); let b = lods[LITE ? (q < 13 ? 0 : q < 38 ? 1 : 2) : q < 16 ? 0 : q < 42 ? 1 : q < 105 ? 2 : 3], i = b.add(M); if (i < 0) { b = lods[b === lods[0] ? 1 : b === lods[1] ? 2 : 3]; i = b.add(M); if (i < 0) return; }
     const p = c.paint || [.7, .7, .7, 0], night = U.uNight.value, on = night > .5 || c.rim ? 1 : o.day ?? .0, blink = c.blink ?? true, L = (c.sigL || c.hazard) && blink ? 1 : 0, R = (c.sigR || c.hazard) && blink ? 1 : 0, brake = c.brakeLit ? 1 : 0;
     b.set('iPaint', i, p[0], p[1], p[2], p[3]); b.set('iLamps', i, on + (c.high ? 1 : 0), brake, L, R); b.set('iWheel', i, (c.spin ?? (c.x / car.wheelR)) % 6.28318, c.steer || 0, c.dent || 0, c.dentY || 0); const w = c.rim; if (w) b.set('iRim', i, w[0], w[1], w[2], 1 + 2 * w[3]); else b.set('iRim', i, -1, 0, 0, c.model % 3 === 0 ? .7 : .3);
     this.lights(c, car, d, x, z, c.yaw || 0, P, on, brake, L, R, far, c.high);
@@ -200,11 +199,6 @@ export class Cars {
     }
     D.count = n; D.visible = n > 0; if (n) { D.instanceMatrix.needsUpdate = true; D.spin.needsUpdate = true; }
   }
-  // The same box on the screen, as parts of its width and height: [left, top, width, height], or null.
-  mirrorAt(cam, v) {
-    const m = this.player?.inMirror; if (!m) return null; placeCar(M, v.x - this.origin, v.y, v.z, v.yaw, v.pitch, v.roll); let l = 9, r = -9, t = -9, b = 9;
-    for (let i = 0; i < 8; i++) { X3.set(m[i & 1][0], m[i >> 1 & 1][1], m[i >> 2][2]).applyMatrix4(M).project(cam); if (X3.z > 1) return null; l = Math.min(l, X3.x); r = Math.max(r, X3.x); t = Math.max(t, X3.y); b = Math.min(b, X3.y); } return [(l + 1) / 2, (1 - t) / 2, (r - l) / 2, (t - b) / 2];
-  }
   // Your own car. look = { paint, rim, tint, plate, underglow, strobes }
   addPlayer(v, look, o = {}) {
     this.inGarage = !!o.garage;
@@ -238,4 +232,4 @@ export class Cars {
 }
 
 // Everything the first picture needs is asked for at once.
-{ const go = (id, w) => { ahead(`cars/${id}.${w}.bin`); if (SIZES[`cars/${id}.${w}.webp`]) ahead(`cars/${id}.${w}.webp`); }, own = CARS[kept.car].id; ahead('cars/cars.json'); ahead('world.bin'); ahead('cars/rims.bin'); go(own, 'near'); if (SIZES[`cars/${own}.mid.bin`]) go(own, 'mid'); for (const c of CARS) if (ODDS[c.id] || ['kaisar_3', 'kohsar_z', 'ravi_x', 'kaisar_5', 'stern_gt', 'hana_n', 'scarlatto'].includes(c.id)) go(c.id, 'far'); }
+{ const go = (id, w, pic = w) => { ahead(`cars/${id}.${w}.bin`); if (SIZES[`cars/${id}.${pic}.webp`]) ahead(`cars/${id}.${pic}.webp`); }, own = CARS[kept.car].id; ahead(LITE ? 'cars/lite.json' : 'cars/cars.json'); ahead('world.bin'); ahead('cars/rims.bin'); go(own, LITE ? 'lite' : 'near'); if (!LITE && SIZES[`cars/${own}.mid.bin`]) go(own, 'mid'); for (const c of CARS) if (ODDS[c.id] || ['kaisar_3', 'kohsar_z', 'ravi_x', 'kaisar_5', 'stern_gt', 'hana_n', 'scarlatto'].includes(c.id)) go(c.id, LITE ? 'road' : 'far', 'far'); }

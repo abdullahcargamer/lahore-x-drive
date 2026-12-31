@@ -1,7 +1,8 @@
 // Light, sky, weather and the road surface: everything the shaders share.
 // Scene axes: X = across the road (canal side +), Y = up, Z = minus forward. The scene is moved back 1800 m at a time
 // (see world.js), and every pattern on the ground repeats after 1800 m, so nothing jumps and nothing loses precision.
-import { BackSide, Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGFormat, MathUtils, Mesh, ShaderChunk, ShaderMaterial, SphereGeometry, Vector2, Vector3, Vector4 } from 'three';
+import { LITE } from './tier.js';
+import { ClampToEdgeWrapping, RedFormat, BackSide, Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGFormat, MathUtils, Mesh, ShaderChunk, ShaderMaterial, SphereGeometry, Vector2, Vector3, Vector4 } from 'three';
 
 const sunFrom = (pitch, yaw) => { const p = MathUtils.degToRad(pitch), y = MathUtils.degToRad(yaw); return new Vector3(-Math.cos(p) * Math.sin(y), -Math.sin(p), Math.cos(p) * Math.cos(y)).normalize(); };
 const C = (r, g, b) => new Color(r, g, b);
@@ -16,7 +17,12 @@ export const TIMES = [
 function noisePicture() { const N = 256, a = new Uint8Array(N * N * 2); let s = 7; const r = () => (s = Math.imul(s, 1664525) + 1013904223 | 0, (s >>> 8 & 255)); const g = Array.from({ length: 4096 }, r); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { a[(y * N + x) * 2] = r(); a[(y * N + x) * 2 + 1] = g[(y & 63) * 64 + (x & 63)]; }
   const t = new DataTexture(a, N, N, RGFormat); t.wrapS = t.wrapT = RepeatWrapping; t.magFilter = LinearFilter; t.minFilter = LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t; }
 
+// After dark, for the light picture: how much lamp light falls on every spot of a 50 m piece of road, worked out once.
+function lampPicture() { const W = 64, H = 128, a = new Uint8Array(W * H); for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const gx = ((i + .5) / W - .5) * 50, y = ((j + .5) / H - .5) * 60; let s = 0; for (let k = -2; k <= 2; k++) for (const r of [-6.95, 6.95]) { const ax = (k * 50 - gx) * .62, dy = r - y, r2 = ax * ax + dy * dy + 9.55 * 9.55, c = 9.55 / Math.sqrt(r2); s += c * c * c / r2 * (.88 + .24 * c); } a[j * W + i] = Math.min(255, Math.sqrt(s * 60) * 255); }
+  const t = new DataTexture(a, W, H, RedFormat); t.wrapS = RepeatWrapping; t.wrapT = ClampToEdgeWrapping; t.magFilter = t.minFilter = LinearFilter; t.needsUpdate = true; return t; }
+
 export const U = {
+  uExpo: { value: 1 }, ...(LITE ? { uLampMap: { value: lampPicture() } } : {}),
   uNoise: { value: noisePicture() },
   uTime: { value: 0 }, uNight: { value: 0 }, uWet: { value: 0 }, uSunDir: { value: new Vector3(0, 1, 0) }, uSunCol: { value: C(1, 1, 1) },
   uSkyTop: { value: C(0, 0, 0) }, uSkyHor: { value: C(0, 0, 0) }, uSkyGround: { value: C(0, 0, 0) }, uAmb: { value: C(0, 0, 0) }, uAmbLow: { value: C(0, 0, 0) },
@@ -35,8 +41,21 @@ export function setTime(i) {
 }
 
 // ---------------------------------------------------------------- GLSL shared by every material
+// The light picture goes straight to the screen, so every material ends with the same film look the full picture gets in its last pass.
+export const FILM = `
+vec3 film(vec3 x) {
+  x = max(x, vec3(0.0)) * uExpo; const mat3 A = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777); const mat3 B = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+  x = A * x; x = (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081); x = clamp(B * x, 0.0, 1.0); x *= mix(x / (x + vec3(0.026, 0.011, 0.008)), vec3(1.0), uNight);
+  x = mix(vec3(dot(x, vec3(0.2126, 0.7152, 0.0722))), x, 1.06); return 1.055 * pow(max(x, vec3(0.0001)), vec3(0.41667)) - 0.055;
+}`;
+// The last line of a hand-written material. add: how strongly a light that is added on top counts.
+export const END = add => LITE ? `gl_FragColor.rgb = max(film(gl_FragColor.rgb), vec3(0.0))${add ? ' * ' + add.toFixed(2) : ''};` : '';
+export const endPars = LITE ? `uniform float uExpo; ${FILM.replace(/uNight/g, 'uFilmNight')}`.replace('uniform float uExpo;', 'uniform float uExpo, uFilmNight;') : '';
+export const endUniforms = () => LITE ? { uExpo: U.uExpo, uFilmNight: U.uNight } : {};
+// Three.js's own plain materials (instruments, rings) in the light picture.
+export const plain = m => { if (LITE) m.onBeforeCompile = sh => { Object.assign(sh.uniforms, endUniforms()); sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${endPars}`).replace('#include <colorspace_fragment>', END()); }; return m; };
 const HEAD = `
-uniform float uTime, uNight, uWet, uFogK, uFlash, uCloud, uBeam, uReflect; uniform vec3 uSunDir, uSunCol, uSkyTop, uSkyHor, uSkyGround, uAmb, uAmbLow, uFogCol, uFogGlow, uCar; uniform vec2 uFwd; uniform vec4 uGlowCar; uniform sampler2D uNoise, uShade; uniform vec4 uTail, uHead; uniform vec2 uInd;
+uniform float uExpo, uTime, uNight, uWet, uFogK, uFlash, uCloud, uBeam, uReflect; uniform vec3 uSunDir, uSunCol, uSkyTop, uSkyHor, uSkyGround, uAmb, uAmbLow, uFogCol, uFogGlow, uCar; uniform vec2 uFwd; uniform vec4 uGlowCar; uniform sampler2D uNoise, uShade; uniform vec4 uTail, uHead; uniform vec2 uInd;
 float hump(float d, float flat_, float ramp) { float a = abs(d); return a <= flat_ ? 1.0 : a >= flat_ + ramp ? 0.0 : 0.5 + 0.5 * cos(3.14159265 * (a - flat_) / ramp); }
 float wrapAt(float x, float c) { float l = x - c; return l - floor(l / 1800.0 + 0.5) * 1800.0; }
 float roadDip(float x) { return hump(wrapAt(x, 525.0), 16.0, 80.0); }
@@ -100,23 +119,43 @@ vec2 cells(vec2 q) { vec2 i = floor(q), f = q - i; return texture2D(uNoise, (i +
 float vnoise(vec2 q, float wrap) { return cells(q).r; }
 `;
 
+// The same light, far cheaper: air and road shape come from the corners, lamp light from its small picture.
+const LIGHTS_LITE = `
+varying vec4 vAir; varying vec2 vRoad; uniform sampler2D uLampMap;
+vec3 skyAt(vec3 d) {
+  float h = d.y; vec3 c = h > 0.0 ? mix(uSkyHor, uSkyTop, sqrt(min(h, 1.0))) : mix(uSkyHor * 0.75, uSkyGround, min(-h * 5.0, 1.0));
+  float s = max(dot(d, uSunDir), 0.0); s *= s; s *= s; s *= s; return c + uSunCol * (0.10 * s) * step(-0.02, h) + vec3(0.5, 0.55, 0.7) * uFlash * step(0.0, h);
+}
+` + LIGHTS.slice(LIGHTS.indexOf('float gOpen = 1.0'), LIGHTS.indexOf('// Street lamps stand')) + `
+vec3 lampLight(vec3 p, vec3 n) {
+  if (uNight < 0.5) return vec3(0.0); float s = texture2D(uLampMap, vec2(-p.z / 50.0 + 0.5, (p.x - (p.x > 29.0 ? 58.0 : 0.0)) / 60.0 + 0.5)).r, up = clamp(p.y - 9.0 * vRoad.y, 0.0, 6.0), under = vRoad.x * step(p.y, 0.4);
+  return vec3(1.0, 0.66, 0.34) * (3.0 * s * s * 9.55 / (9.55 - up) * (0.9 + 0.12 * n.y)) * (1.0 - 0.9 * smoothstep(0.5, 1.0, under)) + vec3(1.0, 0.84, 0.62) * smoothstep(0.90, 1.0, under) * 0.42;
+}
+` + LIGHTS.slice(LIGHTS.indexOf('// The player\'s own headlamps'), LIGHTS.indexOf('vec3 airTo(')).replace('if (f < 0.4)', 'if (f < 0.4 || f > 130.0)') + `
+vec3 airTo(vec3 c, vec3 p) { return mix(c, vAir.rgb, vAir.a); }
+` + LIGHTS.slice(LIGHTS.indexOf('float hash21')) + FILM;
+const AIR_LITE = `{ vRoad = vec2(roadDip(-wq.z), roadFly(-wq.z)); vec3 d = wq.xyz - cameraPosition; float r = max(length(d), 0.01); d /= r; float s = max(dot(d, uSunDir), 0.0); vAir = vec4(uFogCol + uFogGlow * (s * s * s * s * s * s * s) + vec3(0.25, 0.28, 0.36) * uFlash, clamp(1.0 - exp(-pow(r * uFogK, 1.25)), 0.0, 1.0)); }`;
+const cheap = s => LITE ? s.replaceAll('roadDip(-vWp.z)', 'vRoad.x').replaceAll('roadFly(-vWp.z)', 'vRoad.y') : s;
+
 // Adds the shared light, fog and a world position to one of Three.js's own materials.
 export function share(sh, opts = {}) {
   Object.assign(sh.uniforms, U, opts.uniforms || {});
   sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', `#include <common>\n${HEAD}\nvarying vec3 vWp;\n${opts.vertPars || ''}`)
+    .replace('#include <common>', `#include <common>\n${HEAD}\nvarying vec3 vWp;\n${LITE ? 'varying vec4 vAir; varying vec2 vRoad;' : ''}\n${opts.vertPars || ''}`)
     .replace('#include <project_vertex>', `vec4 wq = vec4(transformed, 1.0);
       #ifdef USE_INSTANCING
         wq = instanceMatrix * wq;
       #endif
-      wq = modelMatrix * wq; ${opts.vertWorld || ''} vWp = wq.xyz; vec4 mvPosition = viewMatrix * wq; gl_Position = projectionMatrix * mvPosition;`)
+      wq = modelMatrix * wq; ${opts.vertWorld || ''} vWp = wq.xyz; ${LITE ? AIR_LITE : ''} vec4 mvPosition = viewMatrix * wq; gl_Position = projectionMatrix * mvPosition;`)
     .replace('#include <worldpos_vertex>', '#if defined( USE_ENVMAP ) || defined( DISTANCE ) || defined ( USE_SHADOWMAP ) || defined ( USE_TRANSMISSION ) || NUM_SPOT_LIGHT_COORDS > 0\n vec4 worldPosition = wq;\n#endif');
   sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${HEAD}\n${LIGHTS}\n${opts.fragPars || ''}`)
+    .replace('#include <common>', `#include <common>\nvarying vec3 vWp;\n${HEAD}\n${LITE ? LIGHTS_LITE : LIGHTS}\n${opts.fragPars || ''}`)
     .replace('#include <map_fragment>', `gOpen = sunOpen(vWp, ${opts.high ? '0.0' : '1.0'});\n#include <map_fragment>`)
     .replace('#include <lights_fragment_begin>', ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight ); directLight.color *= gOpen;').replaceAll('RE_Direct( directLight', 'gDir = directLight.color; RE_Direct( directLight'))
-    .replace('#include <opaque_fragment>', `outgoingLight = airTo(outgoingLight, vWp);\n#include <opaque_fragment>`);
+    .replace('#include <opaque_fragment>', `outgoingLight = airTo(outgoingLight, vWp);\n#include <opaque_fragment>${LITE ? '\n gl_FragColor.rgb = film(gl_FragColor.rgb);' : ''}`);
 }
+// Call after a material has put its own code in.
+export const lighter = sh => { sh.fragmentShader = cheap(sh.fragmentShader); };
 
 // ---------------------------------------------------------------- the road surface (metres; x repeats after 1800)
 export const ROAD_FRAG = `
@@ -162,6 +201,20 @@ export const ROAD_FRAG = `
   if (uWet > 0.5) { vec2 r = vec2(sin(gx * 9.0 + uTime * 5.0) + sin(gx * 23.0 - uTime * 7.0 + gy * 11.0), sin(gy * 13.0 + uTime * 4.0) + sin(gy * 31.0 + uTime * 6.0 + gx * 7.0)) * 0.006 * fine; N = normalize(vec3(r.y, 1.0, r.x)); }
   else { vec3 t = texture2D(uAsphaltN, P / 2.25).xyz * 2.0 - 1.0; N = normalize(vec3(t.y * 0.30 * fine, 1.0, t.x * 0.30 * fine)); }
 `;
+// The light road: the same tarmac, wheel tracks, lines and puddles without the small cracks, joints and patches.
+export const ROAD_LITE = `
+  float gx = mod(-vWp.z, 1800.0), gy = vWp.x; if (gy > 45.0) gy = 58.0 - gy; float ay = abs(gy), far = length(vWp - cameraPosition), rp = 0.0; vec2 P = vec2(gx, gy), nz = cells(P * (128.0 / 1800.0));
+  float n = 0.55 * nz.g + 0.30 * nz.r, within = mod(gy + 7.4, 3.7) - 1.85, onLane = step(ay, 7.4);
+  vec3 col = mix(vec3(0.066, 0.066, 0.068), vec3(0.13, 0.126, 0.12), clamp(n * 1.25, 0.0, 1.0)) * texture2D(uAsphalt, P / 2.25).rgb * 3.3; float rough = 0.84 - n * 0.06;
+  col *= 1.0 - (1.0 - smoothstep(0.18, 0.45, abs(abs(within) - 0.88))) * onLane * 0.24; col *= 1.0 - (1.0 - smoothstep(0.10, 0.38, abs(within))) * onLane * clamp(n * 2.2 - 0.7, 0.0, 1.0) * 0.35;
+  col = mix(col, col * 1.25 + vec3(0.012, 0.010, 0.006), smoothstep(7.46, 7.54, ay)); col = mix(col, vec3(0.07, 0.06, 0.045), smoothstep(8.25, 8.5, ay) * 0.7);
+  float aa = max(fwidth(gy), 0.005), ln = abs(mod(gy + 9.25, 3.7) - 1.85), dx = fract(gx / 12.0), ax = max(fwidth(gx) / 12.0, 0.004); if (ax > 0.4) ax = 0.4;
+  float m = (1.0 - smoothstep(0.075 - aa, 0.075 + aa, abs(ay - 7.4))) * min(1.0, 0.15 / aa), dash = smoothstep(0.0, ax, dx) * (1.0 - smoothstep(0.375 - ax, 0.375, dx)); m = max(m, (1.0 - smoothstep(0.06 - aa, 0.06 + aa, ln)) * step(ay, 5.5) * dash * min(1.0, 0.12 / aa));
+  vec3 paint = mix(vec3(0.8, 0.8, 0.77), vec3(0.80, 0.52, 0.05), step(abs(gy - 7.4), 0.12)) * 0.92; col = mix(col, paint, m * 0.92); rough = mix(rough, 0.48, m);
+  float eye = far < 60.0 ? (1.0 - smoothstep(0.04, 0.08, ln)) * step(ay, 7.6) * (1.0 - smoothstep(0.05, 0.10, abs(abs(fract(gx / 12.0 + 0.5) - 0.5) * 12.0 - 4.5))) : 0.0;
+  float pud = smoothstep(0.40, 0.55, n) * step(ay, 8.5), slick = uNight * (1.0 - m * 0.5); col *= mix(1.0, 0.62, slick) * vec3(0.94, 1.0, 1.075); rough = mix(rough, mix(0.44, 0.13, pud), slick * 0.92); vec3 N = vec3(0.0, 1.0, 0.0);
+  if (uWet > 0.5) { pud = smoothstep(0.50, 0.60, 0.64 * nz.r + 0.36 * nz.g + 0.05 * (1.0 - step(0.45, abs(abs(within) - 0.88)))); col *= mix(0.52, 0.27, pud); rough = mix(0.235, 0.05, pud); }
+`;
 export const ROAD_SHINE = `
   // What the surface mirrors: the sky, the sun's path on it, and after dark every lamp as a long streak.
   vec3 V = normalize(vWp - cameraPosition), R = reflect(V, N); R.y = abs(R.y);
@@ -190,12 +243,13 @@ export const ROAD_SHINE = `
     }
   }
 `;
+export const SHINE_LITE = ROAD_SHINE.replace('for (int i = -1; i < 4; i++)', 'for (int i = 0; i < 3; i++) if (i < 2 || uWet > 0.5)').replace('for (int o = 0; o < 8; o++)', 'for (int o = 0; o < 4; o++)').replace('pow(1.0 - clamp(dot(-V, N), 0.0, 1.0), 5.0)', 'pow(1.0 - clamp(-V.y, 0.0, 1.0), 5.0)').replaceAll('roadFly(-vWp.z)', 'vRoad.y');
 
 export function makeSky() {
   const m = new ShaderMaterial({
     side: BackSide, depthWrite: false, depthTest: false, fog: false, toneMapped: true, uniforms: U,
     vertexShader: 'varying vec3 vD; void main() { vD = position; vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0); gl_Position = p.xyww; }',
-    fragmentShader: `varying vec3 vD; ${HEAD} ${LIGHTS}
+    fragmentShader: `varying vec3 vD; ${HEAD} ${LIGHTS} ${LITE ? FILM : ''}
       void main() {
         vec3 d = normalize(vD); vec3 c = skyAt(d);
         float s = max(dot(d, uSunDir), 0.0);
@@ -217,9 +271,9 @@ export function makeSky() {
             c = mix(c + moon + st * smoothstep(0.08, 0.35, h), cc + moon * 0.35, cl * 0.82);
           }
         }
-        gl_FragColor = vec4(c, 1.0);
+        gl_FragColor = vec4(c, 1.0); ${LITE ? END() : `
         #include <tonemapping_fragment>
-        #include <colorspace_fragment>
+        #include <colorspace_fragment>`}
       }` });
   const s = new Mesh(new SphereGeometry(1, 32, 24), m); s.frustumCulled = false; s.renderOrder = 1000; s.name = 'sky';
   m.depthTest = true;                                   // drawn last, only where nothing else was: no pixel of sky is painted for nothing

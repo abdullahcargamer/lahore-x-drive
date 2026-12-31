@@ -7,7 +7,8 @@
 //   iWheel  how far the wheels have turned (radians), front wheel lock (radians), dent depth (m), dent side (m)
 //   iRim    r, g, b (r below 0 = as made), window tint 0..1
 import { Vector4, BufferGeometry, CustomBlending, DoubleSide, InstancedBufferAttribute, InstancedMesh, MeshLambertMaterial, DynamicDrawUsage, Matrix4, OneFactor, OneMinusSrcAlphaFactor } from 'three';
-import { share } from './look.js';
+import { share, lighter } from './look.js';
+import { LITE } from './tier.js';
 
 export const INSIDE = { value: 0 };
 const PARS = 'flat varying vec4 vLook, vMore, vLamp; flat varying vec4 vPaint, vLamps, vRim; varying vec4 vUvSky; varying vec4 vEye;';
@@ -103,7 +104,7 @@ const PAINT_FRAG = `
   else if (P == 20) { tone = vec3(0.0); alpha = 0.0; clear = 0.0; vec3 VL = normalize(vec3(vEye.xy, vUvSky.w)); glow = lampGlow(vLamp.r, vLamp.g, vLamp.b, vLamp.a, vEye.zw * 50.0, VL, facing, px.rgb); if (dot(glow, vec3(1.0)) < 0.002) discard; }
   else if (P == 22) { tone = vec3(0.02, 0.022, 0.024); alpha = 0.10; }
   else if (P == 23) { tone = vec3(0.17, 0.004, 0.004); alpha = SEE ? 0.55 : 1.0; glow = vec3(1.0, 0.02, 0.01) * (min(vLamps.x, 1.0) * 0.06 + vLamps.y * 0.30); }
-  else if (P == 24) { tone = vec3(0.55, 0.58, 0.62); metal = 1.0; }
+  else if (P == 24) { tone = vec3(0.030, 0.034, 0.040); clear = 0.30; blur = 0.6; }       // mirror glass: plain dark glass, it shows no road
   else if (P == 4) { tone = vec3(0.5); metal = 0.4; float on = min(vLamps.x, 1.0); glow = vec3(0.92, 0.96, 1.0) * (0.35 + on * 4.0 + max(0.0, vLamps.x - 1.0) * 14.0); }
   else if (P == 5) { tone = vec3(0.24, 0.008, 0.010); glow = vec3(1.0, 0.03, 0.02) * (min(vLamps.x, 1.0) * 1.0 + vLamps.y * 4.5); }
   else if (P == 8) { tone = vec3(0.32, 0.010, 0.012); glow = vec3(1.0, 0.045, 0.03) * vLamps.y * 7.0; }
@@ -132,28 +133,29 @@ const PAINT_FRAG = `
     float kk = floor(-vWp.z / 50.0);
     for (int i = -1; i <= 2; i++) for (int q = 0; q < 2; q++) { float lx = (kk + float(i)) * 50.0; vec3 d = normalize(vec3(q == 0 ? -6.9 : 6.9, 9.7 + 9.0 * roadFly(lx), -lx) - vWp); hot += vec3(1.0, 0.74, 0.44) * pow(max(dot(Rf, d), 0.0), mix(700.0, 30.0, blur)) * mix(3.0, 0.16, blur) * clear; }
   }
-  if (P == 24 && uInside > 0.5) {                           // mirrors seen from the driver's seat: the road behind you
-    vec3 r = normalize(vec3(V.x * 0.55, V.y * 0.55 + (V.y > 0.0 ? -0.07 : 0.03), -V.z)); float t = min(1.3 / max(-r.y, 0.004), 400.0), rx = vWp.x + r.x * t, rz = -vWp.z - abs(r.z) * t;
-    vec3 day = uAmb * 0.6 + uSunCol * 0.45, road = vec3(0.095, 0.092, 0.088), far_ = mix(vec3(0.020, 0.036, 0.011), vec3(0.055, 0.075, 0.024), 0.5 + 0.3 * sin(r.x * 46.0) + 0.2 * sin(r.x * 131.0 + r.y * 90.0));
-    float ln = min(abs(abs(rx) - 3.7), abs(rx)), dash = step(ln, 0.11 + t * 0.002) * step(fract(rz / 12.0), 0.33); road = mix(road, vec3(0.42), max(dash, step(abs(abs(rx) - 7.45), 0.10 + t * 0.002)));
-    vec3 land = mix(road, abs(rx) < 9.2 ? vec3(0.20, 0.16, 0.04) : vec3(0.055, 0.075, 0.022), step(7.9, abs(rx))); land = mix(land, far_, smoothstep(40.0, 200.0, t));
-    float hill = 0.075 + 0.03 * sin(r.x * 31.0) + 0.015 * sin(r.x * 83.0) + 0.05 * smoothstep(0.02, 0.25, abs(r.x));
-    vec3 seen = mix(land * day, mix(far_ * day * 0.8, skyAt(vec3(r.x, max(r.y, 0.03), r.z)), smoothstep(hill, hill + 0.012, r.y)), smoothstep(-0.004, 0.0, r.y));
-    diffuseColor.rgb = vec3(0.0); totalEmissiveRadiance = seen * mix(0.85, 0.7, uNight);
-  } else if (P != 20) totalEmissiveRadiance += (env * mix(vec3(k), tone, metal * mix(1.0, 0.45, blur)) + hot * mix(vec3(clamp(k * 4.0, 0.10, mix(2.0, 0.30, uNight))), tone, metal)) * open_ * (P == 22 ? 0.6 : 1.0) * (uInside > 0.5 && (P == 1 || P == 22) ? 0.06 : 1.0) * mix(0.45, 1.0, uReflect);
+  if (P != 20) totalEmissiveRadiance += (env * mix(vec3(k), tone, metal * mix(1.0, 0.45, blur)) + hot * mix(vec3(clamp(k * 4.0, 0.10, mix(2.0, 0.30, uNight))), tone, metal)) * open_ * (P == 22 ? 0.6 : 1.0) * (uInside > 0.5 && (P == 1 || P == 22) ? 0.06 : 1.0) * mix(0.45, 1.0, uReflect);
 `;
+// The light picture: the same looks; what the paint mirrors is a plain sky, tree line and street, and only the nearest lamps slide over it.
+const PAINT_LITE = (() => {
+  let s = PAINT_FRAG; const cut = (a, b, by) => { const i = s.indexOf(a), j = s.indexOf(b, i); if (i < 0 || j < 0) throw new Error('paint: ' + a); s = s.slice(0, i) + by + s.slice(j); };
+  cut('float az = atan(', 'float soft =', '#ifdef HERO\n float az = Rf.x * 11.0 - vWp.z * 0.045, line = 0.10 + 0.07 * sin(az) + 0.05 * sin(az * 2.7 + 1.0);\n#else\n float az = 0.0, line = 0.10;\n#endif\n  ');
+  cut('float tl = 0.46', 'env = mix(mix(env, trees', '#ifdef HERO\n float tl = 0.46 + 0.14 * sin(az * 0.8 + 1.3) + 0.07 * sin(az * 3.1), gap = 0.5 + 0.5 * sin(az * 4.3 + Rf.y * 31.0) * sin(az * 1.9 - Rf.y * 47.0);\n#else\n float tl = 0.46, gap = 0.4;\n#endif\n vec3 trees = uAmbLow * vec3(0.10, 0.13, 0.07) + uSunCol * vec3(0.012, 0.018, 0.006) * gap;\n    ');
+  s = s.replace('if (uNight > 0.5) {                                       // every', '#ifdef HERO\n  if (uNight > 0.5) {                                       // every').replace('i = -1; i <= 2; i++) for (int q', 'i = 0; i <= 1; i++) for (int q').replace("clear; }\n  }\n", "clear; }\n  }\n#endif\n");
+  return s.replace('* open_ * (P == 22 ? 0.6 : 1.0)', '* open_ * (P == 22 || P == 1 ? 0.5 : 1.0)').replace('float low = skyPart,', 'gOpen *= smoothstep(0.03, 0.30, vUvSky.z); float low = skyPart,');         // no shadow map: what sees little sky gets little sun
+})();
 // d: the car's measures; looks and pics from carfile.js; see: the see-through half (glass, lamp glow), drawn after the rest.
 export function carMaterial(d, looks, pics, see = false, inside = INSIDE) {
-  const m = new MeshLambertMaterial({ side: DoubleSide }); if (see) Object.assign(m, { transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor });
+  const hero = inside === INSIDE;
+  const m = new MeshLambertMaterial({ side: DoubleSide }); if (see) Object.assign(m, { transparent: true, forceSinglePass: LITE, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor });
   m.uniformsOfCar = { uLooks: { value: looks }, uPics: { value: pics }, uHub: { value: d.hub }, uInside: inside, uRoad: { value: new Matrix4() }, uUp: { value: new Vector4(0, 0, 0, 0) }, uRear: { value: 0 }, uTuck: { value: 0 } };
   m.onBeforeCompile = sh => {
-    share(sh, { uniforms: m.uniformsOfCar, vertPars: VERT_PARS, vertWorld: VERT_EYE, fragPars: `#define SEE ${see}\nuniform sampler2DArray uPics; uniform float uInside; ${PARS} ${LAMP}` });
+    share(sh, { uniforms: m.uniformsOfCar, vertPars: VERT_PARS, vertWorld: VERT_EYE, fragPars: `#define SEE ${see}\n${hero ? '#define HERO\n' : ''}uniform sampler2DArray uPics; uniform float uInside; ${PARS} ${LAMP}` });
     sh.vertexShader = sh.vertexShader
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${VERT_NORMAL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERT_POS}`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${PAINT_FRAG}`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${LITE ? PAINT_LITE : PAINT_FRAG}`); lighter(sh);
   };
-  m.customProgramCacheKey = () => `car:${see}`; return m;
+  m.customProgramCacheKey = () => `car:${see}:${hero}`; return m;
 }
 
 const FIELDS = { iPaint: [.7, .7, .7, 0], iLamps: [0, 0, 0, 0], iWheel: [0, 0, 0, 0], iRim: [.6, .6, .62, 0] };

@@ -2,7 +2,8 @@ import { raw, unzip } from './load.js';
 // Canal Road: ground, road, kerbs, canal, trees, houses, shops, bridges, signs, lamps and boost rings.
 // Every kind of object is drawn in one call however many there are. The lists are rebuilt every 50 m from tiles worked out once.
 import { AdditiveBlending, CustomBlending, MaxEquation, OneFactor, RGFormat, Color, OrthographicCamera, RGBAFormat, Scene, UnsignedByteType, Vector2, WebGLRenderTarget, BufferAttribute, BufferGeometry, Float32BufferAttribute, Group, InstancedBufferAttribute, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, MeshLambertMaterial, MeshBasicMaterial, NoColorSpace, Points, RepeatWrapping, ShaderMaterial, SRGBColorSpace, Texture, DynamicDrawUsage, DoubleSide } from 'three';
-import { U, share, ROAD_FRAG, ROAD_SHINE, makeSky, GLSL_ROAD } from './look.js';
+import { U, share, lighter, plain, END, endPars, endUniforms, ROAD_FRAG, ROAD_LITE, ROAD_SHINE, SHINE_LITE, makeSky, GLSL_ROAD } from './look.js';
+import { LITE } from './tier.js';
 import { SETS, placeTile, mod, strings } from './layout.js';
 import { PERIOD, TILE, height, laneY } from './road.js';
 
@@ -10,10 +11,11 @@ const base = new URL('../assets/', import.meta.url).href;
 export async function loadTexture(name, o = {}) {
   const r = await fetch(`${base}tex/${name}.webp`); if (!r.ok) throw new Error(`Picture ${name} is missing`);
   const img = await createImageBitmap(await r.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-  const t = new Texture(img); t.flipY = false; t.wrapS = t.wrapT = RepeatWrapping; t.colorSpace = o.linear ? NoColorSpace : SRGBColorSpace; t.anisotropy = o.aniso || 4;
+  const t = new Texture(img); t.flipY = false; t.wrapS = t.wrapT = RepeatWrapping; t.colorSpace = o.linear ? NoColorSpace : SRGBColorSpace; t.anisotropy = LITE ? (o.aniso > 4 ? 4 : 2) : o.aniso || 4;
   t.minFilter = LinearMipmapLinearFilter; t.magFilter = LinearFilter; t.needsUpdate = true; return t;
 }
 
+let SW = 448, SH = 1024; const fits = gl => { if (LITE) [SW, SH] = gl.capabilities.maxTextureSize >= 8192 ? [336, 768] : [224, 512]; };          // the shade strip is 18 pieces wide
 // ---------------------------------------------------------------- the scenery's one material (part number -> look)
 const PALETTE = 'vec3 pal(float r) { int i = int(r * 6.99); return i == 0 ? vec3(0.60, 0.57, 0.50) : i == 1 ? vec3(0.62, 0.52, 0.38) : i == 2 ? vec3(0.55, 0.55, 0.53) : i == 3 ? vec3(0.58, 0.47, 0.36) : i == 4 ? vec3(0.64, 0.60, 0.46) : i == 5 ? vec3(0.50, 0.53, 0.52) : vec3(0.52, 0.38, 0.30); }';
 const PARTS_FRAG = part => `
@@ -83,6 +85,7 @@ const PARTS_FRAG = part => `
     c *= 0.86 + 0.42 * gfine; c = mix(c, c * vec3(0.46, 0.42, 0.36), clamp(dirt * grimy, 0.0, 1.0)) * mix(0.42, 1.0, ao);
   }
   diffuseColor.rgb = c;`;
+const WALLS = part => LITE ? PARTS_FRAG(part).replace('big = texture2D(uConcrete, hv / 18.0).g,', 'big = 0.5,') : PARTS_FRAG(part);
 const LIT = `
   float under = roadDip(-vWp.z) * step(vWp.y, 0.6) * step(abs(abs(vWp.x - 29.0) - 29.0), 11.0), roofed = step(abs(wrapAt(-vWp.z, 525.0)), 22.0);
   vec3 ambient = mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) * mix(mix(0.50, 1.0, min(abs(nW.y) * 1.4, 1.0)), 1.0, max(min(under * 4.0, 1.0), uNight)) * (1.0 - under * mix(0.0, mix(-3.2, 0.60, uNight), roofed));
@@ -138,7 +141,7 @@ export class World {
     this.solid = new MeshLambertMaterial();
     this.solid.onBeforeCompile = sh => {
       share(sh, { high: 1, uniforms: tex, vertPars: vp, vertWorld: set, fragPars: `${decl} flat varying float vPart; varying vec4 vCol; flat varying vec2 vRnd; varying vec2 vUv2; ${PALETTE}` });
-      sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${PARTS_FRAG(this.part)}\n${LIT}\n${SPEC}`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${WALLS(this.part)}\n${LIT}\n${SPEC}`); lighter(sh);
     };
     const leafy = { uLeaf: T.foliage, uBark: T.bark };
     this.leaves = new MeshLambertMaterial({ side: DoubleSide });
@@ -158,7 +161,7 @@ export class World {
             glow = mix(t.rgb, vec3(dot(t.rgb, vec3(0.3, 0.6, 0.1))), 0.18) * (vec3(1.05, 1.12, 0.62) * uSunCol * gOpen * (0.44 + 0.50 * back) + uAmb * vec3(0.95, 1.30, 1.25) * (1.0 - uNight)) * mix(0.16, 1.05, vCol.r);
             nW = normalize(nW * 0.6 + vec3(0.0, 0.8, 0.0));
           } else diffuseColor.rgb = texture2D(uBark, vUv2).rgb * mix(vec3(0.95, 0.9, 0.85), vec3(1.15, 1.12, 1.05), vRnd.x) * mix(0.45, 1.0, vCol.r);
-          ${LIT}`);
+          ${LIT}`); lighter(sh);
     };
   }
 
@@ -183,15 +186,15 @@ export class World {
       else { add(k, k, /Billboard|Gantry/.test(k) ? 60 : 40, 0); for (const f of ['~', '~~']) if (this.models[k + f]) add(k + f, k + f, 60, 0); }
     }
     add('CanalSection', 'CanalSection', 24, 0); add('StreetLight', 'StreetLight', 100, 0); add('BoostRing', 'BoostRing', 40, 0);
-    this.lists.BoostRing.meshes[0].material = this.ringMat = new MeshBasicMaterial({ color: 0x55e0ff, toneMapped: true });
+    this.lists.BoostRing.meshes[0].material = this.ringMat = plain(new MeshBasicMaterial({ color: 0x55e0ff, toneMapped: true }));
     this.ringMat.color.multiplyScalar(2.2); this.lists.BoostRing.meshes[0].receiveShadow = false;
   }
 
   // The shade of everything that stands still. The road is 18 slots of 100 m, used again and again; a slot is drawn once, when its
   // stretch comes into range, looking along the sun's rays. No tree has to be drawn a second time for its shadow after that.
   shades(gl, T) {
-    this.gl = gl; const rt = this.shadeRt = new WebGLRenderTarget(18 * 448, 1024, { format: RGFormat, type: UnsignedByteType, depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, anisotropy: 8, wrapS: RepeatWrapping });
-    U.uShade.value = rt.texture; this.slots = new Array(18).fill(null); this.shadeOne = new WebGLRenderTarget(448, 1024, { format: RGFormat, type: UnsignedByteType, depthBuffer: false, samples: 4, minFilter: LinearFilter, magFilter: LinearFilter }); this.shadeCopy = new Scene(); { const q = new Mesh(new BufferGeometry().setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), new ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: this.shadeOne.texture } }, vertexShader: 'varying vec2 vU; void main() { vU = position.xy * 0.5 + 0.5; gl_Position = vec4(position, 1.0); }', fragmentShader: 'varying vec2 vU; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, vU); }' })); q.frustumCulled = false; this.shadeCopy.add(q); } const sc = this.shadeScene = new Scene(); this.shadeCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1); this.shadeFrom = { value: 0 }; this.shadeSets = {};
+    fits(gl); this.gl = gl; const rt = this.shadeRt = new WebGLRenderTarget(18 * SW, SH, { format: RGFormat, type: UnsignedByteType, depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, anisotropy: LITE ? 4 : 8, wrapS: RepeatWrapping });
+    U.uShade.value = rt.texture; this.slots = new Array(18).fill(null); this.shadeOne = new WebGLRenderTarget(448, 1024, { format: RGFormat, type: UnsignedByteType, depthBuffer: false, samples: 4, minFilter: LinearFilter, magFilter: LinearFilter }); this.shadeCopy = new Scene(); { const q = new Mesh(new BufferGeometry().setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), new ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: this.shadeOne.texture } }, vertexShader: 'varying vec2 vU; void main() { vU = position.xy * 0.5 + 0.5; gl_Position = vec4(position, 1.0); }', fragmentShader: 'varying vec2 vU; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, vU) * 0.28 + (texture2D(t, vU + vec2(0.0036, 0.0)) + texture2D(t, vU - vec2(0.0036, 0.0)) + texture2D(t, vU + vec2(0.0, 0.0022)) + texture2D(t, vU - vec2(0.0, 0.0022))) * 0.18; }' })); q.frustumCulled = false; this.shadeCopy.add(q); } const sc = this.shadeScene = new Scene(); this.shadeCam = new OrthographicCamera(-1, 1, 1, -1, 0, 1); this.shadeFrom = { value: 0 }; this.shadeSets = {};
     const mat = new ShaderMaterial({ side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, blending: CustomBlending, blendEquation: MaxEquation, blendSrc: OneFactor, blendDst: OneFactor, uniforms: { uLeaf: T.foliage, uFrom: this.shadeFrom, uThin: this.shadeThin = { value: .4 }, uSunDir: U.uSunDir },
       vertexShader: 'attribute float part; varying float vP, vH; varying vec2 vU; uniform float uFrom; uniform vec3 uSunDir; void main() { vP = part; vU = uv; vec3 p = (instanceMatrix * vec4(position, 1.0)).xyz; vH = p.y; p -= uSunDir * (p.y / uSunDir.y); gl_Position = vec4((-p.z - uFrom) / 50.0 - 1.0, (p.x + 46.0) / 64.0 - 1.0, 0.5, 1.0); }',
       fragmentShader: `varying float vP, vH; varying vec2 vU; uniform sampler2D uLeaf; uniform float uThin; void main() { if (vH < 0.12 || (int(vP + 0.5) == ${this.part.foliage} && texture2D(uLeaf, vU).a < uThin)) discard; gl_FragColor = vec4(1.0, vH / 40.0, 0.0, 1.0); }` });
@@ -207,9 +210,9 @@ export class World {
       for (const lx of [0, 50]) for (const s of [-1, 1]) put('StreetLight', i * TILE + lx, s * 9.7, Math.max(0, height(i * TILE + lx)), s > 0 ? Math.PI : 0, 1);
     }
     for (const k in S) for (const m of S[k].meshes) { m.count = S[k].n; m.visible = S[k].n > 0; m.instanceMatrix.needsUpdate = true; }
-    const gl = this.gl, rt = this.shadeRt, at = mod(t, 18) * 448, old = gl.getRenderTarget(), c = gl.getClearColor(new Color()), a = gl.getClearAlpha();
+    const gl = this.gl, rt = this.shadeRt, at = mod(t, 18) * SW, old = gl.getRenderTarget(), c = gl.getClearColor(new Color()), a = gl.getClearAlpha();
     gl.setRenderTarget(this.shadeOne); gl.setClearColor(0, 0); gl.clear(true, false, false); gl.render(this.shadeScene, this.shadeCam);          // four samples per dot: straight edges stay straight
-    rt.viewport.set(at, 0, 448, 1024); rt.scissor.set(at, 0, 448, 1024); rt.scissorTest = true; gl.setRenderTarget(rt); gl.render(this.shadeCopy, this.shadeCam); gl.setRenderTarget(old); gl.setClearColor(c, a);
+    rt.viewport.set(at, 0, SW, SH); rt.scissor.set(at, 0, SW, SH); rt.scissorTest = true; gl.setRenderTarget(rt); gl.render(this.shadeCopy, this.shadeCam); gl.setRenderTarget(old); gl.setClearColor(c, a);
     this.slots[mod(t, 18)] = t;
   }
   shade(x) {                                              // one slot a picture at the most; all of them when the sun has moved
@@ -234,7 +237,7 @@ export class World {
       sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
         vec4 t = texture2D(uFlat, vU); if (t.a < 0.42) discard; vec3 nW = normalize(vSide), glow = vec3(0.0); normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz); vec3 c = t.rgb * t.rgb;
         diffuseColor.rgb = mix(c, dot(c, vec3(0.3, 0.6, 0.1)) * vec3(1.12, 1.02, 0.80), 0.10 + 0.12 * vRnd.x) * mix(0.86, 1.10, fract(vRnd.x * 7.31)); float back = pow(max(dot(normalize(vWp - cameraPosition), uSunDir), 0.0), 3.0); glow = c * (vec3(1.05, 1.12, 0.62) * uSunCol * gOpen * (0.44 + 0.50 * back) + uAmb * vec3(0.95, 1.30, 1.25) * (1.0 - uNight));
-        totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW)) + glow;`);
+        totalEmissiveRadiance = diffuseColor.rgb * (mix(uAmbLow, uAmb, nW.y * 0.5 + 0.5) + lampLight(vWp, nW)) + glow;`); lighter(sh);
     };
     const rnd = new InstancedBufferAttribute(l.rnd, 2).setUsage(DynamicDrawUsage); g.setAttribute('iRnd', rnd); const im = new InstancedMesh(g, m, 1); im.instanceMatrix = new InstancedBufferAttribute(l.mat, 16).setUsage(DynamicDrawUsage); im.count = 0; im.frustumCulled = false; im.name = 'Tree:flat'; im.rnd = rnd; im.renderOrder = 22; im.receiveShadow = false; this.group.add(im); l.meshes.push(im);
   }
@@ -259,12 +262,12 @@ export class World {
     const tex = { uAsphalt: T.asphalt, uAsphaltN: T.asphalt_n };
     this.road.onBeforeCompile = sh => {
       share(sh, { uniforms: tex, fragPars: 'uniform sampler2D uAsphalt, uAsphaltN;', vertWorld: 'float rx = -wq.z; wq.y += roadHeight(rx); { float c = wq.x > 29.0 ? 58.0 : 0.0; wq.x = c + (wq.x - c) * (1.0 + 0.112 * step(0.0005, roadDip(rx))); }' });
-      sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${ROAD_FRAG}
+      sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>\n${LITE ? ROAD_LITE : ROAD_FRAG}
         diffuseColor.rgb = col; vec3 nW = N, glow = eye * mix(vec3(0.9, 0.9, 0.85), vec3(1.0, 0.55, 0.05), step(7.2, ay)) * (0.15 + beamLight(vWp, vec3(0.0, 1.0, 0.0)) * 1.5); normal = normalize((viewMatrix * vec4(N, 0.0)).xyz);
-        ${LIT}\n${ROAD_SHINE}\ntotalEmissiveRadiance += shine * (1.0 - 0.8 * under * roofed);`).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        ${LIT}\n${LITE ? SHINE_LITE : ROAD_SHINE}\ntotalEmissiveRadiance += shine * (1.0 - 0.8 * under * roofed);`).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         { // tarmac facing the sun is bright and pale at a flat angle, dark and golden when you look down on it
           float look = smoothstep(0.50, 0.12, -V.y) * (0.5 + 0.5 * dot(normalize(V.xz + 0.0001), normalize(uSunDir.xz + 0.0001))); reflectedLight.directDiffuse *= mix(mix(vec3(0.43, 0.30, 0.14), vec3(1.0, 0.97, 0.90), look), vec3(1.0), max(uNight, m * 0.75)); sheen *= mix(vec3(0.62, 0.54, 0.40), vec3(1.0), look); }
-        reflectedLight.directDiffuse += gDir * sheen;`);
+        reflectedLight.directDiffuse += gDir * sheen;`); lighter(sh);
     };
     strip(-8.5, 8.5, 4, -240, 1560, this.road, -5); strip(49.5, 66.5, 8, -240, 1560, this.road, -4);
     this.grassMat = new MeshLambertMaterial();
@@ -274,7 +277,7 @@ export class World {
         vec2 q = vec2(mod(-vWp.z, 1800.0), vWp.x); vec3 g = mix(texture2D(uGrass, q / 1.8).rgb, texture2D(uGrass, q.yx / 6.0).rgb, 0.45), soil = texture2D(uSoil, q / 2.5).rgb;
         float mac = vnoise(q / 9.0, 200.0), dust = max(1.0 - smoothstep(0.0, 3.0, abs(q.y) - 8.8), 1.0 - smoothstep(0.0, 2.6, abs(q.y - 58.0) - 8.6));
         diffuseColor.rgb = mix(g * vec3(0.95, 1.0, 0.85), soil * vec3(1.05, 0.98, 0.9), clamp(0.46 + clamp((mac - 0.60) * 5.0, 0.0, 1.0) * 0.7 + dust * 0.75, 0.0, 1.0)) * mix(vec3(1.0), vec3(1.45, 1.10, 0.90), gOpen * (1.0 - uNight)) * (0.82 + 0.32 * vnoise(q / 30.0, 60.0));
-        vec3 nW = vec3(0.0, 1.0, 0.0), glow = vec3(0.0);\n${LIT}`);
+        vec3 nW = vec3(0.0, 1.0, 0.0), glow = vec3(0.0);\n${LIT}`); lighter(sh);
     };
     strip(-420, -8.5, 8, -240, 1560, this.grassMat, -3); strip(66.5, 420, 8, -240, 1560, this.grassMat, -2);
     // Black and yellow kerbs, 25 cm wide and 32 cm high; the bridges bring their own walls.
@@ -288,7 +291,7 @@ export class World {
     this.kerbMat.onBeforeCompile = sh => {
       share(sh, {});
       sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', 'if (abs(wrapAt(-vWp.z, 550.0)) < 150.0 || abs(wrapAt(-vWp.z, 1425.0)) < 225.0) discard;      // whole pieces of road, as on the desktop').replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-        diffuseColor.rgb = mix(vec3(0.025), vec3(0.74, 0.55, 0.05), step(0.5, fract(-vWp.z / 2.0))) * (0.8 + 0.3 * vnoise(vec2(-vWp.z, vWp.x) * 3.0, 5400.0)); vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)), glow = vec3(0.0);\n${LIT}`);
+        diffuseColor.rgb = mix(vec3(0.025), vec3(0.74, 0.55, 0.05), step(0.5, fract(-vWp.z / 2.0))) * (0.8 + 0.3 * vnoise(vec2(-vWp.z, vWp.x) * 3.0, 5400.0)); vec3 nW = normalize(inverseTransformDirection(normal, viewMatrix)), glow = vec3(0.0);\n${LIT}`); lighter(sh);
     };
     const kerb = new Mesh(g, this.kerbMat); kerb.frustumCulled = false; kerb.receiveShadow = true; kerb.renderOrder = 400; this.group.add(kerb); this.strips.push(kerb);
   }
@@ -297,9 +300,9 @@ export class World {
     const pos = [], col = [], C = [[1, .55, .12], [1, .1, .5], [.15, .9, .35]];           // 18 pieces, used in turn; written twice so 10 can be drawn from any one
     for (let t = 0; t < 28; t++) for (const [x, k, c, light] of strings(t % 18)) { pos.push(16.7 + k * 24.6, 5.6 - 1.9 * 4 * k * (1 - k), -(t * 100 + x)); const g = light / .0525; col.push(C[c][0] * g, C[c][1] * g, C[c][2] * g); }
     const g = new BufferGeometry(); g.setAttribute('position', new Float32BufferAttribute(pos, 3)); g.setAttribute('color', new Float32BufferAttribute(col, 3));
-    this.bulbMat = new ShaderMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { ...U, uSize: { value: 900 } },
+    this.bulbMat = new ShaderMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { ...U, ...endUniforms(), uSize: { value: 900 } },
       vertexShader: 'attribute vec3 color; varying vec3 vC; uniform float uSize, uTime; void main() { vC = color * (0.75 + 0.25 * sin(uTime * 3.0 + position.x * 9.0 + position.z)); vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; gl_PointSize = clamp(uSize * 0.16 / -p.z, 1.5, 14.0); vC *= smoothstep(700.0, 200.0, -p.z); }',
-      fragmentShader: 'varying vec3 vC; void main() { float r = length(gl_PointCoord - 0.5) * 2.0; gl_FragColor = vec4(vC * (exp(-r * r * 5.0) * 2.2 + 0.6 * smoothstep(0.5, 0.2, r)), 1.0); }' });
+      fragmentShader: `varying vec3 vC; ${endPars} void main() { float r = length(gl_PointCoord - 0.5) * 2.0; gl_FragColor = vec4(vC * (exp(-r * r * 5.0) * 2.2 + 0.6 * smoothstep(0.5, 0.2, r)), 1.0); ${END(1)} }` });
     this.festival = new Points(g, this.bulbMat); this.festival.frustumCulled = false; this.group.add(this.festival);
   }
 
@@ -315,8 +318,8 @@ export class World {
   }
 
   rebuild(x, y, yaw, half) {
-    const v = Math.max(0, this.view - this.trim), ahead = [6, 9, 12, 15][v], first = Math.floor(x / TILE), near = [35, 55, 75, 95][v], cullK = [.45, .6, .75, .9][v], detail = [45, 70, 95, 120][v];
-    this.reach = [450, 600, 800, 1200][v]; const fx = Math.cos(yaw), fy = Math.sin(yaw), cosH = Math.cos(half), sinH = Math.sin(half);
+    const v = Math.max(0, this.view - this.trim), first = Math.floor(x / TILE), [ahead, near, cullK, detail, reach] = LITE ? [[9, 34, .60, 42, 600], [8, 26, .50, 34, 520], [7, 18, .42, 26, 450]][Math.min(2, this.trim)] : [[6, 9, 12, 15][v], [35, 55, 75, 95][v], [.45, .6, .75, .9][v], [45, 70, 95, 120][v], [450, 600, 800, 1200][v]];
+    this.reach = reach; const fx = Math.cos(yaw), fy = Math.sin(yaw), cosH = Math.cos(half), sinH = Math.sin(half);
     // Is a circle of radius r at (px, py) inside the wedge the camera sees? Things near you stay, for their shadows.
     const seen = (px, py, r, keep) => { const dx = px - x, dy = py - y, f = dx * fx + dy * fy, s = Math.abs(dy * fx - dx * fy); if (dx * dx + dy * dy < (r + keep) * (r + keep)) return true; return half > 1.5 ? f > -r : s * cosH - f * sinH < r; };
     for (const k in this.lists) if (k !== 'BoostRing') this.lists[k].n = 0;

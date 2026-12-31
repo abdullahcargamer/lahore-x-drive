@@ -2,9 +2,9 @@
 import { CARS } from './cars-data.js';
 const KEY = 'lahore-x-drive-1';
 const fresh = () => ({ cash: 50000, earned: 0, best: {}, bestKm: {}, car: 0, mode: 0, time: 0, traffic: 1, paint: {}, rim: {}, wheel: {}, up: {}, setup: {}, glow: { on: false, hsv: [212, .94, .96], strobes: false },
-  plate: { style: 0, text: 'LEB-18-4821' }, gfx: { level: 2, mix: [100, 3, 2, 3, 3, 3, 3], auto: true, half: false, tight: 1 }, sound: { all: 80, engine: 80, tyres: 70, wind: 70, rain: 70, music: 60 }, mph: false, camera: 1, tips: 0, name: 'DRIVER' });
+  plate: { style: 0, text: 'LEB-18-4821' }, gfx: { v: 2, pick: 0, slow: false, level: 2, mix: [100, 3, 2, 3, 3, 3, 3], detail: 0, size: 0 }, sound: { all: 80, engine: 80, tyres: 70, wind: 70, rain: 70, music: 60 }, mph: false, camera: 1, tips: 0, name: 'DRIVER' });
 export const save = fresh();
-try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'), d = fresh(); for (const k in d) if (s[k] !== undefined && typeof s[k] === typeof d[k]) save[k] = d[k] && typeof d[k] === 'object' && !Array.isArray(d[k]) ? { ...d[k], ...s[k] } : s[k]; } catch { /* a damaged save starts fresh */ }
+try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'), d = fresh(); if (s.gfx?.v !== 2) delete s.gfx; for (const k in d) if (s[k] !== undefined && typeof s[k] === typeof d[k]) save[k] = d[k] && typeof d[k] === 'object' && !Array.isArray(d[k]) ? { ...d[k], ...s[k] } : s[k]; } catch { /* a damaged save starts fresh */ }
 for (const [k, n] of [['car', CARS.length], ['mode', 4], ['time', 4], ['traffic', 4], ['camera', 7]]) if (!(save[k] >= 0 && save[k] < n)) save[k] = fresh()[k];
 let timer = 0;
 export function store() { clearTimeout(timer); timer = setTimeout(flush, 250); }

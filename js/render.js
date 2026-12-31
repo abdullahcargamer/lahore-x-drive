@@ -1,7 +1,12 @@
-// Draws the picture: the scene goes to a high-range picture first, then one last pass adds glow, speed blur, tone and sharpness.
-// The frame-rate guard lives here too: it measures the graphics chip and lowers sharpness (then extras) before a frame is ever late.
-import { Color, DepthTexture, DirectionalLight, HalfFloatType, LinearFilter, Mesh, NoToneMapping, OrthographicCamera, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGBFormat, Scene, ShaderMaterial, UnsignedInt101111Type, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
-import { U, TIMES, setTime } from './look.js';
+// Draws the picture. Full: the scene goes to a high-range picture first, then one last pass adds glow, speed blur, tone and sharpness.
+// Light (phones, small chips): straight to the screen with smooth edges, no passes and no shadow map. The size of the picture is
+// chosen once at the start and never changes while you drive; the guard at the end of this file may only thin out far-away detail.
+import { DirectionalLight, HalfFloatType, LinearFilter, LinearSRGBColorSpace, Mesh, NoToneMapping, OrthographicCamera, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RGBAFormat, RGBFormat, Scene, ShaderMaterial, UnsignedInt101111Type, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { U, setTime } from './look.js';
+import { LITE, TOUCH } from './tier.js';
+import { save, store } from './save.js';
+
+const EYE = [-3.55, -3.55, 0, 0], SIZES = TOUCH ? [1.7e6, 1.25e6, .92e6] : [2.1e6, 1.5e6, 1.05e6];           // light: how bright the street is to the eye; dots in the picture
 
 export const PRESETS = [                       // sharpness %, shadows, shadow reach, reflections, far trees, effects, motion blur
   [70, 1, 0, 1, 1, 1, 1], [85, 2, 1, 2, 2, 2, 2], [100, 3, 2, 3, 3, 3, 3]];
@@ -11,13 +16,13 @@ const pass = (uniforms, fragmentShader) => new ShaderMaterial({ uniforms, vertex
 
 export class Picture {
   constructor(canvas) {
-    const gl = this.gl = new WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, depth: false, powerPreference: 'high-performance' });
-    gl.toneMapping = NoToneMapping; gl.shadowMap.enabled = true; gl.shadowMap.type = PCFShadowMap; gl.shadowMap.autoUpdate = false; gl.info.autoReset = false; gl.autoClear = false;
+    const gl = this.gl = new WebGLRenderer({ canvas, antialias: LITE, alpha: false, stencil: false, depth: LITE, powerPreference: 'high-performance' });
+    gl.toneMapping = NoToneMapping; gl.shadowMap.enabled = !LITE; if (LITE) gl.outputColorSpace = LinearSRGBColorSpace; gl.shadowMap.type = PCFShadowMap; gl.shadowMap.autoUpdate = false; gl.info.autoReset = false; gl.autoClear = false;
     this.scene = new Scene(); this.scene.matrixWorldAutoUpdate = true;
     this.camera = new PerspectiveCamera(72, 1, .12, 1600);
-    this.sun = new DirectionalLight(0xffffff, 1); this.sun.castShadow = true; this.scene.add(this.sun, this.sun.target);
+    this.sun = new DirectionalLight(0xffffff, 1); this.sun.castShadow = !LITE; this.scene.add(this.sun, this.sun.target);
     this.flat = new Mesh(quad); this.flat.frustumCulled = false; this.flatScene = new Scene(); this.flatScene.add(this.flat);
-    this.scale = 1; this.want = [100, 3, 2, 3, 3, 3, 3]; this.time = 0; this.flash = 0; this.blurAmount = 0; this.focus = new Vector2(.5, .5); this.fade = 0;
+    this.want = [100, 3, 2, 3, 3, 3, 3]; this.time = 0; this.flash = 0; this.blurAmount = 0; this.focus = new Vector2(.5, .5); this.fade = 0;
     this.size = new Vector2(1, 1); this.used = new Vector2(1, 1);
     this.guard = new Guard(gl);
     this.materials();
@@ -79,7 +84,7 @@ export class Picture {
   }
   apply() {
     const [, sh, reach, refl, , fx, mb] = this.want, cut = this.guard.cut, shadow = cut > 2 ? 0 : cut > 1 ? Math.min(sh, 1) : Math.max(0, sh - cut);
-    const size = [0, 1024, 1536, 2048][shadow], on = size > 0 && this.look.night < .5;
+    const size = [0, 1024, 1536, 2048][shadow], on = !LITE && size > 0 && this.look.night < .5;
     this.reach = [30, 45, 60][reach] * (cut > 1 ? .7 : 1);
     if (this.sun.castShadow !== on) this.sun.castShadow = on;
     if (on && this.sun.shadow.mapSize.x !== size) { this.sun.shadow.mapSize.set(size, size); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
@@ -88,10 +93,10 @@ export class Picture {
   }
 
   resize(w, h) {
-    this.cssW = w; this.cssH = h; const dpr = Math.min(devicePixelRatio || 1, 2) * [1, 1, 1, 1, .82, .66][this.guard.cut], W = Math.max(2, Math.round(w * dpr)), H = Math.max(2, Math.round(h * dpr));
+    this.cssW = w; this.cssH = h; const most = LITE ? SIZES[Math.max(this.step || 0, save.gfx.size)] || SIZES[2] : 5.2e6 * (this.want[0] / 100) ** 2, dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(most / (w * h))) * (LITE ? 1 : Math.min(1, this.want[0] / 100)), W = Math.max(2, Math.round(w * dpr)), H = Math.max(2, Math.round(h * dpr));
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
-    const samples = this.want[5] === 0 || this.guard.cut > 1 ? 0 : this.want[5] === 1 || this.guard.cut > 0 ? 2 : 4, tag = `${W}x${H}x${samples}`; if (tag === this.built) return; this.built = tag;
-    this.gl.setPixelRatio(1); this.gl.setSize(W, H, false); this.size.set(W, H);
+    const samples = [0, 2, 4, 4][this.want[5]], tag = `${W}x${H}x${samples}`; if (tag === this.built) return; this.built = tag;
+    this.gl.setPixelRatio(1); this.gl.setSize(W, H, false); this.size.set(W, H); this.used.set(W, H); if (LITE) return;
     this.main?.dispose(); this.small?.forEach(p => p.forEach(t => t.dispose()));
     const type = this.gl.extensions.has('EXT_color_buffer_float') ? { type: UnsignedInt101111Type, format: RGBFormat } : { type: HalfFloatType, format: RGBAFormat };
     this.main = new WebGLRenderTarget(W, H, { ...type, samples, minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false, stencilBuffer: false });
@@ -103,23 +108,26 @@ export class Picture {
 
   render(dt, focusOn) {
     const gl = this.gl, g = this.guard; gl.info.reset();
-    
     U.uTime.value = (U.uTime.value + dt) % 3600; U.uFlash.value = this.flash; this.frame = (this.frame || 0) + 1;
+    const key = -2.95 + .32 * Math.max(0, -this.camera.getWorldDirection(this.see ||= new Vector3()).dot(U.uSunDir.value));      // with the sun behind you the street is bright
+    if (LITE) {
+      const night = this.look.night > .5, x = -this.camera.position.z + (this.origin || 0), l = x - 525, dark = !night && Math.abs(l - Math.round(l / 1800) * 1800) < 21 ? 1 : 0; this.dark = (this.dark || 0) + (dark - (this.dark || 0)) * Math.min(1, dt * 2.5);                     // the eye gets used to the underpass
+      U.uExpo.value = this.look.exposure * (night ? 1 : 2 ** (key - EYE[this.time] + this.dark * .5)); gl.setRenderTarget(null); g.begin(); gl.clear(true, true, false); gl.render(this.scene, this.camera); g.end(); return;
+    }
     // The shadow map follows the car in steps of whole shadow dots, so edges do not crawl.
     if (this.sun.castShadow && focusOn) {
       const s = this.sun, d = U.uSunDir.value, r = this.reach * 1.24 / s.shadow.mapSize.x, ahead = this.reach * .30, f = this.v ||= new Vector3(); this.camera.getWorldDirection(f); f.y = 0; f.normalize();
       const t = s.target.position.copy(focusOn).addScaledVector(f, ahead), q = (a, b) => Math.round(a / b) * b, k = r * 8; t.set(q(t.x, k), q(t.y, k), q(t.z, k)); s.position.copy(t).addScaledVector(d, 170); s.target.updateMatrixWorld(); s.updateMatrixWorld();
       gl.shadowMap.needsUpdate = true;
     }
-    const k = this.want[0] / 100 * g.scale, w = Math.max(2, Math.round(this.size.x * k)), h = Math.max(2, Math.round(this.size.y * k)), u = this.last.uniforms;
-    this.used.set(w, h); this.main.viewport.set(0, 0, w, h); this.main.scissor.set(0, 0, w, h); this.main.scissorTest = true;
+    const u = this.last.uniforms;
     g.begin();
     gl.setRenderTarget(this.main); gl.clear(true, true, false); gl.render(this.scene, this.camera);
-    u.area.value.set(w / this.size.x, h / this.size.y); u.px.value.set(1 / this.size.x, 1 / this.size.y);
+     u.px.value.set(1 / this.size.x, 1 / this.size.y);
     if (!(this.look.night > .5)) {
       const M = this.meter.uniforms, [a, b] = this.eyes; M.t.value = this.main.texture; M.old.value = a.texture; M.area.value.copy(u.area.value); M.dt.value = this.eyeNew ? 1 : Math.min(dt, .1); this.eyeNew = false; this.draw(this.meter, b); this.eyes = [b, a];
     }
-    u.eye.value = this.eyes[0].texture; u.key.value = (this.eyeKey ?? -2.95) + .32 * Math.max(0, -this.camera.getWorldDirection(this.see ||= new Vector3()).dot(U.uSunDir.value));      // with the sun behind you the street is bright
+    u.eye.value = this.eyes[0].texture; u.key.value = key;
     if (this.bloomOn) {
       this.bright.uniforms.t.value = this.main.texture; this.bright.uniforms.px.value.copy(u.px.value); this.bright.uniforms.area.value.copy(u.area.value); this.draw(this.bright, this.small[0][0]);
       for (let i = 0; i < 3; i++) {
@@ -128,61 +136,31 @@ export class Picture {
         B.t.value = a.texture; B.d.value.set(1 / a.width, 0); this.draw(this.blur, b); B.t.value = b.texture; B.d.value.set(0, 1 / a.height); this.draw(this.blur, a);
       }
     }
-    u.bloom.value = this.bloomOn ? this.look.bloom : 0; u.speed.value = this.blurAmount * this.blurMax; u.sharp.value = k < .99 ? .30 : .10; u.fade.value = this.fade; u.frame.value = this.frame % 61;
+    u.bloom.value = this.bloomOn ? this.look.bloom : 0; u.speed.value = this.blurAmount * this.blurMax; u.sharp.value = this.want[0] < 99 ? .30 : .10; u.fade.value = this.fade; u.frame.value = this.frame % 61;
     this.draw(this.last, null); g.end();
   }
   get calls() { return this.gl.info.render.calls; }
   get triangles() { return this.gl.info.render.triangles; }
 }
 
-// Keeps the frame rate. The screen shows a new picture every `beat` ms; a picture that takes longer is a visible stutter.
-// So the guard aims well below the beat, reacts to the first slow pictures at once, and gives quality back slowly.
+// Watches for late pictures. The goal is 60 a second on every screen. The size of the picture is never touched while you drive.
+// If too many pictures come late, far-away detail is thinned one step at a time (you hardly see it at speed), and what was learned is kept.
 export class Guard {
   constructor(gl) {
-    this.gl = gl.getContext(); this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2'); this.queue = []; this.free = []; this.on = true; this.beat = 1000 / 60; this.beats = []; this.tight = 1; this.roof = 1; this.clean = 0; this.reset();
-    // A real graphics card keeps the full picture. Cutting shadows and detail while driving costs it more time than it wins, and a chip
-    // with less to do slows its own clock, which looked like more load and brought the next cut. Only a card that is truly too slow gives this up.
-    const e = this.gl.getExtension('WEBGL_debug_renderer_info'); this.strong = /NVIDIA|GeForce|RTX|Radeon (RX|Pro)|Intel.*Arc|Apple M/i.test(e ? this.gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''); this.over = 0;
-    this.mains = true; navigator.getBattery?.().then(b => { const f = () => { this.mains = b.charging; this.over = 0; if (b.charging) { this.scale = 1; if (this.strong && this.cut) { this.cut = this.base = 0; this.changed = true; } } }; f(); b.onchargingchange = f; }).catch(() => {});
+    this.gl = gl.getContext(); this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2'); this.queue = []; this.free = []; this.top = LITE ? 2 : 3; this.cut = Math.max(0, Math.min(this.top, (save.gfx.detail || 0) - 1)); this.changed = true; this.ms = 0; this.reset();
   }
-  reset() { this.scale = 1; this.cut = 0; this.ms = 0; this.late = 0; this.calm = 0; this.wait = 40; this.changed = true; this.hist = []; }
-  begin() { if (!this.ext || this.active || this.queue.length > 5) return; const q = this.free.pop() || this.gl.createQuery(); this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, q); this.active = q; }
-  end() { if (!this.active || this.active === 1) return; this.gl.endQuery(this.ext.TIME_ELAPSED_EXT); this.queue.push(this.active); this.active = null; }
-  // The smallest picture allowed: half the screen each way. Smaller than that looks broken, whatever the speed.
-  get floor() { return [.5, .5, .5, .5, .61, .76][this.cut]; }
-  get target() { return Math.min(Math.max(this.beat, 1000 / 165), 9.4); }        // at least 106 a second wherever the screen can show it
-  // dt: ms between two pictures; cpu: ms our own code took
-  tick(dt, cpu) {
-    if (dt > 2 && dt < 60) { this.beats.push(dt); if (this.beats.length > 90) { const s = this.beats.slice().sort((a, b) => a - b); const b = s[Math.floor(s.length * .15)]; this.beat = [1000 / 240, 1000 / 165, 1000 / 144, 1000 / 120, 1000 / 100, 1000 / 90, 1000 / 75, 1000 / 60].reduce((p, c) => Math.abs(c - b) < Math.abs(p - b) ? c : p); this.beats.length = 0; } }
-    while (this.queue.length && this.gl.getQueryParameter(this.queue[0], this.gl.QUERY_RESULT_AVAILABLE)) { const q = this.queue.shift(); if (!this.gl.getParameter(this.ext.GPU_DISJOINT_EXT)) { const ms = this.gl.getQueryParameter(q, this.gl.QUERY_RESULT) / 1e6; this.ms = this.ms ? this.ms + (ms - this.ms) * (ms > this.ms ? .35 : .08) : ms; } this.free.push(q); }
-    this.cpu = (this.cpu || 0) + (cpu - (this.cpu || 0)) * .1;
-    if (!this.on || dt > 250) return;
-    // Learns from every slow picture: how much of the time between two pictures this chip may really use. It stays under the level that
-    // was too much, and only tries a little more again after a long clean stretch.
-    if (dt > this.beat * 1.45 && dt > 9.9 && dt < 60 && cpu < this.beat * .7 && this.ms > this.beat * .45 && !(this.hush > 0)) {
-      this.clean = 0; if ((this.slow = (this.slow || 0) + 1) > 1) { this.slow = 0; this.hush = 50; this.roof = Math.max(.6, Math.min(this.roof, this.tight)); this.tight = Math.max(.6, this.tight - .03); this.late = Math.max(this.late, 4); }
-    } else if (this.hush = Math.max(0, (this.hush || 0) - 1), ++this.clean % 240 === 0) { this.slow = 0; if (this.clean > 7200) this.roof = Math.min(1, this.roof + .02); this.tight = Math.min(this.roof * .97 + (this.roof > .99 ? .03 : 0), this.tight + .004); }
-    if (this.strong) {
-      // With the charger in: the full picture, always (measured: a smaller one is not faster). Two small savings only, for a card on battery power: a slightly smaller picture (never under 72 %), and once, smoother edges with two samples in place of four.
-      if (this.mains) { this.over = this.ms > 22 && dt > 20 ? this.over + 1 : Math.max(0, this.over - 1); if (this.over > 600) this.strong = false; return; }
-      const slow = this.ms > 8.2 && dt > 9.9, least = this.cut ? .72 : .85; this.late = slow ? this.late + 1 : Math.max(0, this.late - .1); this.calm = this.ms < 5.8 ? this.calm + 1 : 0;
-      if (this.late > 8) {
-        this.late = 0; this.calm = -300;
-        if (this.scale > least) this.scale = Math.max(least, this.scale - .05); else if (!this.cut) { this.cut = this.base = 1; this.changed = true; } else if (this.ms > 15 && ++this.over > 40) this.strong = false;
-      } else if (this.calm > 300 && this.scale < 1) { this.scale = Math.min(1, this.scale + .05); this.calm = 0; }
-      return;
-    }
-    if (this.wait > 0) { this.wait--; return; }
-    // Without the timer the only sign is a late picture; with it the guard acts before one is late.
-    const goal = (this.goal || Math.min(this.beat, this.target) * .72) * 1.08 * this.tight, busy = !this.ms || this.ms > dt * .5, load = this.ext && this.ms ? (busy ? this.ms / goal : Math.min(.9, this.ms / goal)) : dt > Math.max(this.beat, this.target) * 1.35 ? 1.25 : .9;
-    this.late = load > 1 ? this.late + 1 : Math.max(0, this.late - 2); this.calm = load < (this.scale < .98 ? .84 : .72) ? this.calm + 1 : 0;
-    if (this.late > (load > 1.4 ? 2 : 6)) {
-      const f = Math.max(.72, Math.min(.95, Math.sqrt(1 / load)));
-      if (this.scale > this.floor) this.scale = Math.max(this.floor, this.scale * f); else if (this.cut < 5) { this.cut++; this.scale = Math.max(this.floor, Math.min(.7, this.scale * 1.12)); this.changed = true; }
-      this.late = 0; this.wait = 10; this.calm = -240;
-    } else if (this.calm > 90 && (this.scale < 1 || this.cut > (this.base || 0))) {
-      if (this.scale < .98) this.scale = Math.min(1, this.scale * 1.04); else if (this.cut > (this.base || 0)) { this.cut--; this.changed = true; this.calm = -600; }
-      this.wait = 8; this.calm = Math.min(this.calm, 60);
-    }
+  reset() { this.n = this.late = this.bad = this.sum = 0; }
+  begin() { if (!this.ext || !save.tips && LITE || this.active || this.queue.length > 5) return; const q = this.free.pop() || this.gl.createQuery(); this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, q); this.active = q; }
+  end() { if (!this.active) return; this.gl.endQuery(this.ext.TIME_ELAPSED_EXT); this.queue.push(this.active); this.active = null; }
+  // dt: ms between two pictures; driving: only a real drive counts
+  tick(dt, driving) {
+    while (this.queue.length && this.gl.getQueryParameter(this.queue[0], this.gl.QUERY_RESULT_AVAILABLE)) { const q = this.queue.shift(); if (!this.gl.getParameter(this.ext.GPU_DISJOINT_EXT)) { const ms = this.gl.getQueryParameter(q, this.gl.QUERY_RESULT) / 1e6; this.ms = this.ms ? this.ms + (ms - this.ms) * .1 : ms; } this.free.push(q); }
+    if (!driving || dt > 250) { this.reset(); return; }
+    this.sum += dt; if (dt > 21) this.late++; if (++this.n < 120) return;
+    const slow = this.late > 18 || this.sum / this.n > 18.5; this.bad = slow ? this.bad + 1 : 0; this.n = this.late = this.sum = 0;
+    if (this.bad < 2) return; this.bad = 0;
+    if (this.cut < this.top) { this.cut++; this.changed = true; save.gfx.detail = this.cut + 1; store(); }
+    else if (LITE) { if (save.gfx.size < SIZES.length - 1 && !this.told) { this.told = true; save.gfx.size++; store(); } }          // counts from the next visit to the garage
+    else if (!save.gfx.slow) { save.gfx.slow = true; store(); }                                                                       // the next visit starts with the light picture
   }
 }

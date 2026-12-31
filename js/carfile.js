@@ -4,11 +4,12 @@
 //   <id>.far.bin   four lighter copies for traffic
 import { raw, unzip, undo } from './load.js';
 import { STEPS } from './sizes.js';
+import { LITE } from './tier.js';
 import { BufferGeometry, BufferAttribute, DataArrayTexture, DataTexture, FloatType, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGBAFormat, SRGBColorSpace, Vector3 } from 'three';
 
 export const DATA = {}; let rimBytes = null;
-const get = async (f, how) => { const b = await raw('cars/' + f); if (how === 'json') return JSON.parse(new TextDecoder().decode(b)); if (how === 'blob') return new Blob([b], { type: 'image/webp' }); const u = await unzip(b), [id, which] = f.split('.'), d = DATA[id]; return d && id !== 'rims' ? undo(u, which === 'far' ? d.far : which === 'mid' ? [d.mid] : d.steer ? [d.near, d.steer] : [d.near], STEPS['cars/' + f]) : u; };
-export async function loadIndex() { [, rimBytes] = await Promise.all([get('cars.json', 'json').then(j => Object.assign(DATA, j)), get('rims.bin', 'arrayBuffer')]); for (const k in DATA) if (k !== 'rims') shape(DATA[k]); }
+const get = async (f, how) => { const b = await raw('cars/' + f); if (how === 'json') return JSON.parse(new TextDecoder().decode(b)); if (how === 'blob') return new Blob([b], { type: 'image/webp' }); const u = await unzip(b), [id, which] = f.split('.'), d = DATA[id]; return d && id !== 'rims' ? undo(u, which === 'far' || which === 'road' ? d.far : which === 'mid' ? [d.mid] : d.steer ? [d.near, d.steer] : [d.near], STEPS['cars/' + f]) : u; };
+export async function loadIndex() { [, rimBytes] = await Promise.all([get(LITE ? 'lite.json' : 'cars.json', 'json').then(j => Object.assign(DATA, j)), get('rims.bin', 'arrayBuffer')]); for (const k in DATA) if (k !== 'rims') shape(DATA[k]); }
 
 // The measures the rest of the game asks for.
 function shape(d) {
@@ -27,7 +28,7 @@ export function looks(d) {
 }
 
 export async function pictures(id, which) {
-  const g = DATA[id][which + 'Pics']; if (!g) return blank(); const b = await createImageBitmap(await get(`${id}.${which}.webp`, 'blob'), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), { n, size, cols } = g, out = new Uint8Array(n * size * size * 4);
+  const g = DATA[id][which + 'Pics']; if (!g) return blank(); const b = await createImageBitmap(await get(`${id}.${which === 'near' && LITE ? 'lite' : which}.webp`, 'blob'), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), { n, size, cols } = g, out = new Uint8Array(n * size * size * 4);
   const c = new OffscreenCanvas(size, size), x = c.getContext('2d', { willReadFrequently: true }); for (let i = 0; i < n; i++) { x.clearRect(0, 0, size, size); x.drawImage(b, -(i % cols) * size, -Math.floor(i / cols) * size); out.set(x.getImageData(0, 0, size, size).data, i * size * size * 4); } b.close();
   return finish(new DataArrayTexture(out, size, size, n), 4);
 }
@@ -42,7 +43,7 @@ export function mesh(buf, m, d, drop) {
   if (drop) { const k = []; let s = 0; for (let i = 0; i < I.length; i += 3) if (W[I[i]] % 8 === 0) { k.push(I[i], I[i + 1], I[i + 2]); if (i < solid) s += 3; } I = new Uint32Array(k); solid = s; }
   face(I, pos, nor, 4, 127); const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(pos, 3)); g.setAttribute('normal', new BufferAttribute(nor, 4, true)); g.setAttribute('info', new BufferAttribute(info, 4)); g.setAttribute('uv', new BufferAttribute(new Float32Array(buf.slice(at.u, at.u + n * 8)), 2));
   const glint = new Float32Array(n * 2); if (at.a) glint.set(new Float32Array(buf.slice(at.a, at.a + (n - m.a0) * 8)), m.a0 * 2);
-  g.setAttribute('glint', new BufferAttribute(glint, 2)); g.setIndex(new BufferAttribute(I, 1)); g.userData = { solid, count: I.length }; g.computeBoundingSphere(); return g;
+  g.setAttribute('glint', new BufferAttribute(glint, 2)); g.setIndex(new BufferAttribute(I, 1)); g.userData = { solid, count: I.length }; if (m.front) Object.assign(g.userData, { front: m.front, frontSee: m.frontSee }); g.computeBoundingSphere(); return g;
 }
 // Turns every triangle so that its front is the side its normals point to.
 function face(I, p, n, step) {
@@ -56,6 +57,7 @@ function face(I, p, n, step) {
 // What can be seen is worked out once, by drawing the solid parts from three places round the driver's eye into a small picture of numbers.
 export async function cabinFirst(g, eye, looks) {
   const L = looks.image.data, LW = looks.image.width * 4, holed = i => Math.round(L[W[I[i] * 4] * LW + 3]) === 17;      // parts with holes in their picture hide nothing
+  if (g.userData.front) return g;                       // the light cars come with this already done
   const I = g.index.array, p = g.attributes.position.array, W = g.attributes.info.array, edge = -(eye[0] - .35), out = new Uint32Array(I.length), { solid, count } = g.userData; let o = 0;
   const own = i => { const w = W[I[i] * 4 + 1]; return (w === 0 || w === 8) && Math.min(p[I[i] * 3 + 2], p[I[i + 1] * 3 + 2], p[I[i + 2] * 3 + 2]) < edge; };
   const t0 = performance.now(), w = 1400, h = 1000, SX = 2, SY = 1.45, z = new Float32Array(w * h), id = new Int32Array(w * h), seen = new Uint8Array(I.length / 3), touch = new Uint8Array(p.length / 3), q = new Float32Array(p.length);
@@ -92,7 +94,7 @@ export function fitRims(g, i, d) {
     for (const k of r.I) idx.push(o + k); o += r.n; const part = new Uint32Array(idx.slice(from)); face(part, pos, nor, 4); for (let k = 0; k < part.length; k++) idx[from + k] = part[k];
   }
   const s = g.userData.solid, old = g.index.array, I = new Uint32Array(old.length + idx.length); I.set(old.subarray(0, s)); I.set(idx, s); I.set(old.subarray(s), s + idx.length); const q = new BufferGeometry();
-  q.setAttribute('position', new BufferAttribute(pos, 3)); q.setAttribute('normal', new BufferAttribute(nor, 4, true)); q.setAttribute('info', new BufferAttribute(info, 4)); q.setAttribute('uv', new BufferAttribute(uv, 2)); q.setAttribute('glint', new BufferAttribute(gl, 2)); q.setIndex(new BufferAttribute(I, 1)); q.userData = { solid: s + idx.length, count: I.length }; q.computeBoundingSphere(); g.dispose(); return q;
+  q.setAttribute('position', new BufferAttribute(pos, 3)); q.setAttribute('normal', new BufferAttribute(nor, 4, true)); q.setAttribute('info', new BufferAttribute(info, 4)); q.setAttribute('uv', new BufferAttribute(uv, 2)); q.setAttribute('glint', new BufferAttribute(gl, 2)); q.setIndex(new BufferAttribute(I, 1)); q.userData = { solid: s + idx.length, count: I.length }; if (g.userData.front) Object.assign(q.userData, { front: g.userData.front, frontSee: g.userData.frontSee }); q.computeBoundingSphere(); g.dispose(); return q;
 }
 // Triangles of a rim for the small pictures in the garage: [depth, brightness, three corners].
 export function rimFaces(i) {
@@ -102,4 +104,4 @@ export function rimFaces(i) {
 const cache = new Map();
 export const bytes = f => get(f, 'arrayBuffer');
 // The last four cars you looked at stay ready.
-export function near(id) { if (!cache.has(id)) { cache.set(id, Promise.all([bytes(`${id}.near.bin`), pictures(id, 'near'), DATA[id].mid ? bytes(`${id}.mid.bin`) : null]).then(([buf, pics, mid]) => ({ buf, pics, mid, looks: looks(DATA[id]) })).catch(e => { cache.delete(id); throw e; })); if (cache.size > 4) cache.delete(cache.keys().next().value); } return cache.get(id); }
+export function near(id) { if (!cache.has(id)) { cache.set(id, Promise.all([bytes(`${id}.${LITE ? 'lite' : 'near'}.bin`), pictures(id, 'near'), DATA[id].mid ? bytes(`${id}.mid.bin`) : null]).then(([buf, pics, mid]) => ({ buf, pics, mid, looks: looks(DATA[id]) })).catch(e => { cache.delete(id); throw e; })); if (cache.size > 4) cache.delete(cache.keys().next().value); } return cache.get(id); }
